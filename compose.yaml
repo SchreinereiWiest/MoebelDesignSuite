@@ -49,7 +49,7 @@ services:
       - suite-moebel-design
     labels:
       - "traefik.enable=true"
-      - "traefik.docker.network=${TRAEFIK_NETWORK:-carpenters-proxy}"
+      - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik-proxy}"
       - "traefik.http.routers.moebel-design-suite-api.rule=Host(`${TRAEFIK_SUITE_HOST:-suite.localhost}`) && PathPrefix(`/api`)"
       - "traefik.http.routers.moebel-design-suite-api.entrypoints=${TRAEFIK_ENTRYPOINT:-web}"
       - "traefik.http.routers.moebel-design-suite-api.priority=100"
@@ -113,7 +113,7 @@ services:
       - traefik
     labels:
       - "traefik.enable=true"
-      - "traefik.docker.network=${TRAEFIK_NETWORK:-carpenters-proxy}"
+      - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik-proxy}"
       - "traefik.http.routers.moebel-design-suite.rule=Host(`${TRAEFIK_SUITE_HOST:-suite.localhost}`)"
       - "traefik.http.routers.moebel-design-suite.entrypoints=${TRAEFIK_ENTRYPOINT:-web}"
       - "traefik.http.routers.moebel-design-suite.service=moebel-design-suite"
@@ -130,7 +130,7 @@ volumes:
 
 networks:
   traefik:
-    name: ${TRAEFIK_NETWORK:-carpenters-proxy}
+    name: ${TRAEFIK_NETWORK:-traefik-proxy}
     external: true
   suite-moebel-design:
     name: MoebelDesign

@@ -47,11 +47,11 @@ Die API wurde dafür um folgende Bereiche erweitert:
 - `GET/POST/PATCH/DELETE /api/collections` für Moodboards
 - `POST /api/collections/:id/items` sowie `PATCH/DELETE /api/collections/:id/items/:itemId` für Positionen, Notizen und Bewertungen
 
-Vor dem ersten Start mit dem erweiterten Modell muss die neue Prisma-Migration manuell über den `backend`-Service eingespielt werden.
+Vor dem ersten Start mit dem erweiterten Modell muss die neue Prisma-Migration manuell über den `design-backend`-Service eingespielt werden.
 
 ## Schnellstart mit lokalen Infrastruktur-Containern
 
-Voraussetzungen: Docker mit Compose-Plugin, eine laufende Traefik-Instanz und ein erreichbarer Garage-S3-Endpunkt. Traefik muss den Docker-Provider verwenden und mit dem in `TRAEFIK_NETWORK` eingetragenen externen Netzwerk verbunden sein.
+Voraussetzungen sind Docker mit Compose-Plugin, der [zentrale Traefik](TRAEFIK.md) und ein erreichbarer Garage-S3-Endpunkt.
 
 ```bash
 cp .env.example .env
@@ -59,9 +59,9 @@ cp .env.example .env
 
 Danach in `.env` mindestens folgende Werte anpassen:
 
-- `APP_HOST` auf die öffentliche Domain
-- `CORS_ORIGIN` auf `https://<APP_HOST>`
-- `TRAEFIK_NETWORK`, `TRAEFIK_HTTP_ENTRYPOINT`, `TRAEFIK_ENTRYPOINT` und `TRAEFIK_CERT_RESOLVER` passend zur vorhandenen Traefik-Instanz
+- `APP_HOST` und `TRAEFIK_SUITE_HOST` auf den gewünschten Hostnamen. Die lokale Vorgabe ist `suite.localhost`.
+- `CORS_ORIGIN` auf die Browser-Origin, lokal `http://suite.localhost`
+- `TRAEFIK_NETWORK=traefik-proxy` und `TRAEFIK_ENTRYPOINT=web` für den zentralen Entwicklungsproxy
 - `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID` und `S3_SECRET_ACCESS_KEY` auf den vorgesehenen Garage-Bucket; `S3_ENDPOINT` ist intern erreichbar, `S3_PUBLIC_ENDPOINT` aus dem Browser
 - `CARPENTERS_API_URL=http://carpenters-backend:5000` für den internen Identitätsdienst
 - `LICENSE_SERVER_URL=http://licensing-api:5100` und `LICENSE_SERVER_API_KEY` passend zum Lizenzserver-Client
@@ -81,36 +81,27 @@ Der Key wird einmalig serverseitig geprüft, gegen ein kurzlebiges HttpOnly-Cook
 Das in `TRAEFIK_NETWORK` konfigurierte Docker-Netzwerk muss bereits existieren. Vor dem Start der Anwendung wird die Prisma-Migration einmalig über den Backend-Service ausgeführt:
 
 ```bash
-docker compose run --rm --build backend npm run db:deploy
+docker compose run --rm --build design-backend npm run db:deploy
 docker compose up --build
 ```
 
-Die Anwendung ist anschließend unter `https://<APP_HOST>` erreichbar. Traefik leitet `/api` direkt an den Backend-Container und alle anderen Pfade an das Frontend weiter; HTTP-Aufrufe werden dauerhaft auf HTTPS umgeleitet. Backend und Frontend veröffentlichen keine direkten Host-Ports.
+Die Anwendung ist lokal unter `http://suite.localhost` erreichbar. Traefik leitet `/api` direkt an das Backend und alle anderen Pfade an das Frontend weiter.
 
 Das Frontend läuft im Compose-Verbund im Vite-Entwicklungsmodus auf Port `5173`. `./frontend` wird nach `/app` gemountet, während die Container-Abhängigkeiten in einem separaten Volume unter `/app/node_modules` bleiben. Änderungen an React-, TypeScript- oder CSS-Dateien werden dadurch ohne Image-Neubau per Hot Module Replacement übernommen.
 
 Nach Änderungen an `package.json` oder `package-lock.json` muss das Frontend-Image samt Abhängigkeits-Volume neu erzeugt werden:
 
 ```bash
-docker compose up -d --build --renew-anon-volumes frontend
+docker compose up -d --build --renew-anon-volumes design-frontend
 ```
-
-Der konfigurierte Certificate Resolver muss bereits in Traefik existieren. Traefik selbst ist bewusst nicht Teil dieser Compose-Datei.
 
 ## Carpenters-PostgreSQL und -Valkey verwenden
 
 Wenn die bestehenden Dienste über normale Hostnamen oder IPs erreichbar sind, genügen passende `DATABASE_URL`, `DIRECT_DATABASE_URL` und `VALKEY_URL` in `.env`. Starte dann nur die Anwendungsdienste:
 
 ```bash
-docker compose run --rm --build backend npm run db:deploy
-docker compose up -d --build backend worker frontend
-```
-
-Werden PostgreSQL und Valkey nur über Containernamen in einem vorhandenen Docker-Netzwerk aufgelöst, `CARPENTERS_NETWORK` setzen und das Overlay verwenden:
-
-```bash
-docker compose -f compose.yaml -f compose.external.yaml run --rm --build backend npm run db:deploy
-docker compose -f compose.yaml -f compose.external.yaml up -d --build backend worker frontend
+docker compose run --rm --build --no-deps design-backend npm run db:deploy
+docker compose up -d --build --no-deps design-backend design-worker design-frontend
 ```
 
 Für einen bestehenden PostgreSQL-Cluster sollte eine eigene Datenbank oder mindestens ein eigenes Schema samt eingeschränktem Benutzer angelegt werden. Zeigt `DATABASE_URL` auf PgBouncer, gehört die direkte Verbindung für Migrationen in `DIRECT_DATABASE_URL`.
