@@ -34,7 +34,7 @@ Rollen werden auch im Backend durchgesetzt:
 - `user`: Nutzung von Explorer, Bibliothek und persönlichen Moodboards
 - `public`: vorbereitete Endkundenrolle; ausschließlich öffentlich freigegebene Bilder und Gestaltungsfunktionen
 
-Bildfreigaben sind mandantenbezogen: `PRIVATE` bleibt bei der Eigentümerfirma, `RESTRICTED` ist für andere Firmen sichtbar und `PUBLIC` später auch für öffentliche Endkunden. Für beide externen Stufen ist eine ausdrückliche Bestätigung der Bildrechte erforderlich.
+Bildfreigaben unterscheiden zwischen Sichtbarkeit, Bildbereich und Nutzung. `PRIVATE` bleibt innerhalb der berechtigten Mandanten-, Personen- oder Projektgrenze. `RESTRICTED` und `PUBLIC` setzen eine bestätigte Freigabe voraus. Für Beratung und Export gelten eigene Bildrechte. In den Einstellungen können berechtigte Nutzer die Bildrichtlinie und Tenant-Admins Projektzugriffe verwalten.
 
 Der globale Tagkatalog speichert kanonische Tags und eindeutige Aliase. Tenant-Admins reichen neue Begriffe zunächst als Vorschlag ein; ähnliche Begriffe werden tenantübergreifend angezeigt. Nur konfigurierte globale Kuratoren können Vorschläge freigeben oder mit einem bestehenden Tag zusammenführen.
 
@@ -48,6 +48,10 @@ Die API wurde dafür um folgende Bereiche erweitert:
 - `POST /api/collections/:id/items` sowie `PATCH/DELETE /api/collections/:id/items/:itemId` für Positionen, Notizen und Bewertungen
 
 Vor dem ersten Start mit dem erweiterten Modell muss die neue Prisma-Migration manuell über den `design-backend`-Service eingespielt werden.
+
+## Private Integrations-API
+
+Die Suite kann für Hermes, Carpenters und andere autorisierte Clients eine separate, standardmäßig deaktivierte HTTPS-Schnittstelle mit Dienstkonten, Scopes und verifizierter Delegation bereitstellen. Tenant-Admins verwalten die Zugänge und das Audit unter **Einstellungen → Integrationen**. [Betriebsanleitung und API-Vertrag](docs/integration-api.md)
 
 ## Schnellstart mit lokalen Infrastruktur-Containern
 
@@ -122,9 +126,9 @@ In PostgreSQL werden ausschließlich Object Keys wie `images/<uuid>/original/<da
 
 ### Bilderkatalog sichern und übertragen
 
-Firmenadministratoren können unter **Einstellungen → Bilddaten** den vollständigen Bilderkatalog als `.mds-backup.zip` exportieren. Das Archiv enthält ein versioniertes Manifest mit Titeln, Notizen, Tags und technischen Metadaten sowie jede Originaldatei genau einmal. Abgeleitete Vorschauvarianten werden nicht mitgesichert, sondern nach einem Import erneut erzeugt.
+Firmenadministratoren können unter **Einstellungen → Bilddaten** den für Recovery berechtigten Mandantenkatalog als `.mds-backup.zip` exportieren. Das Archiv enthält ein versioniertes Manifest mit Titeln, Notizen und Tags sowie jede berechtigte Originaldatei genau einmal. Persönliche, projektgebundene und vertrauliche Bilder bleiben im geschützten Bereich. Abgeleitete Vorschauvarianten werden nicht mitgesichert, sondern nach einem Import erneut erzeugt.
 
-Beim Import wird für jede Originaldatei eine SHA-256-Prüfsumme geprüft. Besitzt der Ziel-Tenant bereits ein Bild mit derselben Prüfsumme, wird es übersprungen. Dadurch kann dasselbe Archiv wiederholt eingespielt oder zur Katalogübertragung in einen anderen Tenant verwendet werden. Importierte Bilder starten immer mit der Sichtbarkeit `PRIVATE`; Freigabe- und Rechtebestätigungen des Quell-Tenants werden nicht übertragen. Nur bereits im Zielsystem freigegebene globale Tags werden verknüpft.
+Beim Import wird für jede Originaldatei eine SHA-256-Prüfsumme geprüft. Besitzt der Zielmandant in seinem berechtigten Mandantenkatalog bereits ein Bild mit derselben Prüfsumme, wird es übersprungen. Dadurch kann dasselbe Archiv wiederholt eingespielt oder zur Katalogübertragung in einen anderen Tenant verwendet werden. Importierte Bilder starten immer mit der Sichtbarkeit `PRIVATE`; Freigabe- und Rechtebestätigungen des Quell-Tenants werden nicht übertragen. Nur bereits im Zielsystem freigegebene globale Tags werden verknüpft.
 
 Die Grenzwerte `MAX_BACKUP_BYTES` und `MAX_BACKUP_IMAGES` begrenzen Archivgröße und Bildanzahl. Export und Import arbeiten streamingbasiert, damit große Kataloge nicht vollständig im Arbeitsspeicher gehalten werden.
 
@@ -158,11 +162,11 @@ Vite liest die zentrale `.env` über `envDir` und leitet `/api` im Entwicklungsm
 
 1. `POST /api/images/presign` mit `filename`, `contentType` und `size` legt einen Datensatz an und liefert eine PUT-URL.
 2. Der Browser lädt die Datei mit dem gelieferten `Content-Type` direkt nach Garage.
-3. `POST /api/images/:id/complete` prüft das Objekt und stellt einen BullMQ-Job ein.
+3. `POST /api/images/:id/complete` prüft Größe und Content-Type, übernimmt das Original vom temporären Upload-Schlüssel und stellt einen BullMQ-Job ein.
 4. Der Worker liest das Original, korrigiert EXIF-Orientierung, erzeugt Thumbnail und Preview als WebP und speichert Dimensionen, Metadaten und technische Tags.
-5. `GET /api/images` liefert paginierte und nach Status, Tag oder Dateiname filterbare Datensätze mit signierten Thumbnail-URLs.
+5. `GET /api/images` liefert paginierte und nach Status, Tag oder Dateiname filterbare Datensätze mit aktuell autorisierten Thumbnail-URLs.
 
-Die aktuelle Auto-Tagging-Stufe erzeugt Format- und Ausrichtungs-Tags. Ein ML-Modell kann später im Worker ergänzt werden, ohne den Upload-Ablauf zu ändern.
+Die aktuelle Auto-Tagging-Stufe erzeugt Format- und Ausrichtungs-Tags. Die geplante Bildanalyse wird über einen separat autorisierten lokalen Harness-Adapter angebunden.
 
 ## Wichtige Befehle
 

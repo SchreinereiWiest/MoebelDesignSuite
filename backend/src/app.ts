@@ -12,13 +12,19 @@ import { authRouter } from "./routes/auth.js";
 import { licenseRouter } from "./routes/license.js";
 import { settingsRouter } from "./routes/settings.js";
 import { backupsRouter } from "./routes/backups.js";
-import { requireActiveSuiteLicense, requireIdentity, requireLicenseFeature } from "./auth/middleware.js";
+import { requireActiveSuiteLicense, refreshAssetLicense, requireIdentity, requireLicenseFeature } from "./auth/middleware.js";
 import { verifyBrowserRequest } from "./auth/security.js";
+
+import { assetProjectsRouter } from "./assets/projects.js";
+import { integrationsRouter } from "./integrations/admin.js";
 
 export const app = express();
 
 app.disable("x-powered-by");
 app.use(helmet());
+app.use("/api/service", (_request, response) => {
+  response.set("Cache-Control", "no-store").status(404).json({ error: "NOT_AVAILABLE" });
+});
 app.use(
   cors({
     credentials: true,
@@ -38,17 +44,23 @@ app.use("/health", healthRouter);
 app.use("/api/health", healthRouter);
 app.use("/api/auth", authRouter);
 app.use("/api/license", requireIdentity, licenseRouter);
+app.use("/api/settings/integrations", requireIdentity, integrationsRouter);
+app.use("/api/settings/asset-projects", requireIdentity, refreshAssetLicense, assetProjectsRouter);
 app.use("/api/settings", requireIdentity, requireActiveSuiteLicense, settingsRouter);
-app.use("/api/backups", requireIdentity, requireActiveSuiteLicense, backupsRouter);
-app.use("/api/images", requireIdentity, requireActiveSuiteLicense, imagesRouter);
-app.use("/api/tags", requireIdentity, requireActiveSuiteLicense, tagsRouter);
-app.use("/api/collections", requireIdentity, requireActiveSuiteLicense, requireLicenseFeature("moodboards"), collectionsRouter);
+app.use("/api/backups", requireIdentity, refreshAssetLicense, backupsRouter);
+app.use("/api/images", requireIdentity, refreshAssetLicense, imagesRouter);
+app.use("/api/tags", requireIdentity, refreshAssetLicense, tagsRouter);
+app.use("/api/collections", requireIdentity, refreshAssetLicense, requireLicenseFeature("moodboards"), collectionsRouter);
 
 app.use((_request, response) => {
   response.status(404).json({ error: "Route nicht gefunden" });
 });
 
 const errorHandler: ErrorRequestHandler = (error, _request, response, _next) => {
+  if (response.headersSent || response.destroyed) {
+    response.destroy();
+    return;
+  }
   if (error instanceof ZodError) {
     response.status(400).json({ error: "Ungültige Anfrage", details: error.issues });
     return;

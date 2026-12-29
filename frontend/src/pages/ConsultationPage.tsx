@@ -13,7 +13,7 @@ import { EmptyState } from '@/components/EmptyState'
 import { LoadingState } from '@/components/LoadingState'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
-import { getCollection, listCollections, updateCollectionItem } from '@/lib/api'
+import { assetSource, getCollection, listCollections, updateCollectionItem } from '@/lib/api'
 import { CATEGORY_LABELS } from '@/lib/design-options'
 import { cn } from '@/lib/utils'
 import type { CollectionDetail, CollectionSummary, MoodboardItem, TagCategory } from '@/types'
@@ -45,8 +45,9 @@ export function ConsultationPage() {
     setLoading(true)
     setError(null)
     try {
-      setBoard(await getCollection(selectedBoardId))
+      setBoard(await getCollection(selectedBoardId, true))
     } catch (caught) {
+      setBoard(null)
       setError(caught instanceof Error ? caught.message : 'Projekt konnte nicht geladen werden.')
     } finally {
       setLoading(false)
@@ -71,6 +72,21 @@ export function ConsultationPage() {
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Bewertung konnte nicht gespeichert werden.')
       void loadBoard()
+    }
+  }
+
+  async function copyBriefing() {
+    try {
+      const current = await getCollection(selectedBoardId, true)
+      if (!current.items.length) throw new Error('Für dieses Moodboard sind keine Bilder zur Weitergabe freigegeben.')
+      const text = createBriefing(current)
+      setBoard(current)
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    } catch (caught) {
+      setBriefingOpen(false)
+      setError(caught instanceof Error ? caught.message : 'Briefing konnte nicht kopiert werden.')
     }
   }
 
@@ -119,7 +135,7 @@ export function ConsultationPage() {
               <div className="space-y-4">
                 {board.items.map((item) => (
                   <article key={item.id} className="grid overflow-hidden rounded-[1.25rem] border border-border bg-card sm:grid-cols-[13rem_1fr_auto]">
-                    <img src={item.image.url} alt={item.image.title || item.image.filename} className="aspect-[4/3] size-full object-cover sm:aspect-auto" />
+                    <img src={assetSource(item.image.url)} alt={item.image.title || item.image.filename} className="aspect-[4/3] size-full object-cover sm:aspect-auto" />
                     <div className="p-5">
                       <h3 className="font-semibold">{item.image.title || item.image.filename}</h3>
                       <div className="mt-2 flex flex-wrap gap-1.5">{item.image.tags.slice(0, 5).map((tag) => <span key={tag.slug} className="rounded-full bg-muted px-2.5 py-1 text-[0.68rem] text-muted-foreground">{tag.name}</span>)}</div>
@@ -144,7 +160,7 @@ export function ConsultationPage() {
           <div className="flex items-center gap-3"><span className="grid size-11 place-items-center rounded-xl bg-primary text-white"><FileText className="size-5" /></span><div><p className="eyebrow">Automatische Zusammenfassung</p><DialogTitle className="mt-1 font-display text-3xl font-normal">Designbriefing</DialogTitle></div></div>
           <DialogDescription className="mt-4 leading-6">Aus Bewertungen, Tags und Notizen dieses Moodboards zusammengestellt. Vor der Weitergabe bitte fachlich prüfen.</DialogDescription>
           <div className="mt-6 whitespace-pre-wrap rounded-xl border border-border bg-muted/45 p-5 text-sm leading-7">{briefing}</div>
-          <div className="mt-6 flex justify-end"><Button onClick={() => { void navigator.clipboard.writeText(briefing); setCopied(true); window.setTimeout(() => setCopied(false), 1500) }}>{copied ? <Check className="size-4" /> : <Clipboard className="size-4" />}{copied ? 'Kopiert' : 'Briefing kopieren'}</Button></div>
+          <div className="mt-6 flex justify-end"><Button onClick={() => void copyBriefing()}>{copied ? <Check className="size-4" /> : <Clipboard className="size-4" />}{copied ? 'Kopiert' : 'Briefing kopieren'}</Button></div>
         </DialogContent>
       </Dialog>
     </div>

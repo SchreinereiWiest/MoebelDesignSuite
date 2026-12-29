@@ -1,3 +1,4 @@
+import { assetSource } from '@/lib/api'
 import { ArrowUpRight, Images } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import type { CollectionSummary } from '@/types'
@@ -14,7 +15,7 @@ export function MoodboardCard({ board }: { board: CollectionSummary }) {
             cover.url ? (
               <img
                 key={cover.imageId}
-                src={cover.url}
+                src={assetSource(cover.url)}
                 alt=""
                 className={`size-full object-cover ${index === 0 && board.covers.length < 3 ? 'row-span-2' : ''}`}
               />

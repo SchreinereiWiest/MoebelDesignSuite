@@ -7,9 +7,10 @@ export type ImageProcessingJob = {
   imageId: string;
 };
 
-export const imageProcessingQueue = new Queue<ImageProcessingJob>(
-  IMAGE_PROCESSING_QUEUE,
-  {
+let queue: Queue<ImageProcessingJob> | undefined;
+
+export function enqueueImageProcessing(imageId: string) {
+  queue ??= new Queue<ImageProcessingJob>(IMAGE_PROCESSING_QUEUE, {
     connection: queueConnection,
     defaultJobOptions: {
       attempts: 3,
@@ -17,9 +18,10 @@ export const imageProcessingQueue = new Queue<ImageProcessingJob>(
       removeOnComplete: { age: 86_400, count: 1_000 },
       removeOnFail: { age: 604_800, count: 5_000 },
     },
-  },
-);
+  });
+  return queue.add("process-image", { imageId }, { jobId: imageId });
+}
 
-export function enqueueImageProcessing(imageId: string) {
-  return imageProcessingQueue.add("process-image", { imageId }, { jobId: imageId });
+export async function closeImageProcessingQueue() {
+  await queue?.close();
 }

@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom'
+import { assetSource } from '@/lib/api'
 import { useEffect, useState } from 'react'
 import {
   CalendarDays,
@@ -80,7 +82,7 @@ export function ImageDetailDialog({
     setSaved(false)
     setError(null)
     try {
-      await updateImage(detail.id, { title, description, visibility, rightsConfirmed })
+      await updateImage(detail.id, { title, description, ...(detail.policyManaged ? {} : { visibility, rightsConfirmed }) })
       setDetail({ ...detail, title, description, visibility })
       setSaved(true)
       onChanged?.()
@@ -124,7 +126,7 @@ export function ImageDetailDialog({
           <div className="grid min-h-[34rem] lg:grid-cols-[1.15fr_0.85fr]">
             <div className="relative min-h-80 overflow-hidden bg-[#d8d1c4] lg:min-h-[42rem]">
               <img
-                src={detail.imageUrl}
+                src={assetSource(detail.imageUrl)}
                 alt={detail.title || detail.filename}
                 className="absolute inset-0 size-full object-contain"
               />
@@ -157,13 +159,13 @@ export function ImageDetailDialog({
                 </label>
                 <label>
                   <span className="field-label">Nutzungsfreigabe</span>
-                  <select className="field" value={visibility} onChange={(event) => setVisibility(event.target.value as ImageVisibility)} disabled={!detail.canManage}>
+                  <select className="field" value={visibility} onChange={(event) => setVisibility(event.target.value as ImageVisibility)} disabled={!detail.canManage || detail.policyManaged}>
                     <option value="PRIVATE">Nur für die eigene Firma</option>
                     <option value="RESTRICTED" disabled={!canUsePublicContent}>Für andere Firmen freigeben</option>
                     <option value="PUBLIC" disabled={!canUsePublicContent}>Auch öffentlich freigeben</option>
                   </select>
                 </label>
-                {detail.canManage && visibility !== 'PRIVATE' && !detail.rightsConfirmedAt && (
+                {detail.canManage && !detail.policyManaged && visibility !== 'PRIVATE' && !detail.rightsConfirmedAt && (
                   <label className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
                     <input type="checkbox" className="mt-0.5" checked={rightsConfirmed} onChange={(event) => setRightsConfirmed(event.target.checked)} />
                     <span>Meine Firma besitzt die erforderlichen Rechte für diese externe Freigabe.</span>
@@ -196,12 +198,13 @@ export function ImageDetailDialog({
               </dl>
 
               {error && <p className="mt-5 text-sm text-red-700">{error}</p>}
+              {detail.canManage && <Link className="mt-4 text-sm font-medium underline" to={`/settings?asset=${detail.id}`} onClick={() => onOpenChange(false)}>Bildrichtlinie verwalten</Link>}
               {detail.canManage ? <div className="mt-auto flex flex-wrap justify-between gap-3 pt-8">
                 <Button type="button" variant="ghost" onClick={() => void remove()} disabled={saving} className={confirmDelete ? 'text-red-700' : ''}>
                   <Trash2 className="size-4" />
                   {confirmDelete ? 'Wirklich löschen?' : 'Bild löschen'}
                 </Button>
-                <Button type="button" onClick={() => void save()} disabled={saving || (visibility !== 'PRIVATE' && (!canUsePublicContent || !rightsConfirmed))}>
+                <Button type="button" onClick={() => void save()} disabled={saving || (!detail.policyManaged && visibility !== 'PRIVATE' && (!canUsePublicContent || !rightsConfirmed))}>
                   {saving ? <LoaderCircle className="size-4 animate-spin" /> : saved ? <Check className="size-4" /> : <Save className="size-4" />}
                   {saved ? 'Gespeichert' : 'Änderungen speichern'}
                 </Button>

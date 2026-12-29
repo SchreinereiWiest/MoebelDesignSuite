@@ -5,6 +5,8 @@ export type ImageStatus =
   | 'READY'
   | 'FAILED'
 
+export type AssetArea = { scope: "LIBRARY" | "PERSONAL" | "PROJECT"; projectId?: string }
+
 export type ImageVisibility = 'PRIVATE' | 'RESTRICTED' | 'PUBLIC'
 
 export type TagCategory =
@@ -46,7 +48,8 @@ export type ImageSummary = {
 export type ImageDetail = ImageSummary & {
   updatedAt: string
   metadata: Record<string, unknown> | null
-  imageUrl: string
+  imageUrl: string | null
+  policyManaged: boolean
   rightsConfirmedAt: string | null
 }
 
@@ -156,7 +159,7 @@ export type MoodboardItem = {
     visibility: ImageVisibility
     status: ImageStatus
     tags: DesignTag[]
-    url: string
+    url: string | null
     thumbnailUrl: string | null
   }
 }
@@ -167,6 +170,7 @@ export type CollectionDetail = {
   description: string | null
   createdAt: string
   updatedAt: string
+  hasUnavailableItems: boolean
   items: MoodboardItem[]
 }
 

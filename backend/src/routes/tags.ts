@@ -5,6 +5,8 @@ import { prisma } from "../db/prisma.js";
 import { AppError } from "../lib/errors.js";
 import { requirePermission } from "../auth/middleware.js";
 
+import { assetArea, assetAreaWhere } from "../assets/search.js";
+
 const categories = ["ROOM", "FURNITURE", "MATERIAL", "COLOR", "STYLE", "FEATURE", "TECHNICAL"] as const;
 const querySchema = z.object({ category: z.enum(categories).optional(), search: z.string().trim().max(80).optional() });
 const proposalSchema = z.object({ name: z.string().trim().min(2).max(80), category: z.enum(categories) });
@@ -17,7 +19,7 @@ const resolutionSchema = z.discriminatedUnion("action", [
 export const tagsRouter = Router();
 
 tagsRouter.get("/", async (request, response) => {
-  const query = querySchema.parse(request.query);
+  const query = assetArea.safeExtend(querySchema.shape).parse(request.query);
   const tags = await prisma.tag.findMany({
     where: {
       ...(query.category ? { category: query.category } : {}),
@@ -29,7 +31,7 @@ tagsRouter.get("/", async (request, response) => {
       } : {}),
     },
     orderBy: [{ category: "asc" }, { name: "asc" }],
-    include: { aliases: true, _count: { select: { images: true } } },
+    include: { aliases: true, _count: { select: { images: { where: { image: { is: assetAreaWhere(request.auth!, query) } } } } } },
   });
 
   response.json({ data: tags.map((tag) => ({
@@ -63,7 +65,7 @@ tagsRouter.post("/proposals", requirePermission("proposeTags"), async (request, 
   const suggestions = await findSuggestions(input.name, input.category);
   const exact = suggestions.find((suggestion) => suggestion.exact);
   if (exact) throw new AppError(409, `Der Begriff ist bereits dem Tag „${exact.name}“ zugeordnet`, { suggestions });
-  const duplicate = await prisma.tagProposal.findFirst({ where: { normalizedName, status: "PENDING" } });
+  const duplicate = await prisma.tagProposal.findFirst({ where: { tenantId: request.auth!.user.tenant.id, normalizedName, status: "PENDING" } });
   if (duplicate) throw new AppError(409, "Dieser Tag wurde bereits zur globalen Prüfung vorgeschlagen", { suggestions });
 
   const proposal = await prisma.tagProposal.create({

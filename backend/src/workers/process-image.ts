@@ -1,10 +1,12 @@
-import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { PutObjectCommand } from "@aws-sdk/client-s3";
 import type { Job } from "bullmq";
 import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { env } from "../config/env.js";
 import { prisma } from "../db/prisma.js";
 import { s3 } from "../lib/s3.js";
+import { MAX_IMAGE_PIXELS } from "../assets/access.js";
+import { readAssetObject } from "../assets/storage.js";
 import type { ImageProcessingJob } from "../queues/image-processing.js";
 
 const variants = [
@@ -25,25 +27,23 @@ export async function processImage(job: Job<ImageProcessingJob>) {
   });
 
   try {
-    const sourceObject = await s3.send(
-      new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: image.objectKey }),
-    );
-
-    if (!sourceObject.Body) {
-      throw new Error(`Object ${image.objectKey} has no body`);
-    }
-
-    const sourceBuffer = Buffer.from(await sourceObject.Body.transformToByteArray());
+    const sourceBuffer = await readAssetObject(image.objectKey, image.byteSize, image.mimeType);
     const contentHash = createHash("sha256").update(sourceBuffer).digest("hex");
-    const sourceMetadata = await sharp(sourceBuffer).metadata();
-    const normalized = await sharp(sourceBuffer).rotate().toBuffer({ resolveWithObject: true });
+    const decoder = sharp(sourceBuffer, { limitInputPixels: MAX_IMAGE_PIXELS, failOn: "warning" });
+    const sourceMetadata = await decoder.metadata();
+    const mime = sourceMetadata.format === "heif" && sourceMetadata.compression === "av1"
+      ? "image/avif" : `image/${sourceMetadata.format}`;
+    if (mime !== image.mimeType || (sourceMetadata.pages ?? 1) !== 1) {
+      throw new Error("Unsupported image format or frame count");
+    }
+    const normalized = await decoder.rotate().toBuffer({ resolveWithObject: true });
 
     if (!normalized.info.width || !normalized.info.height) {
       throw new Error("Sharp could not determine image dimensions");
     }
 
     for (const variant of variants) {
-      const output = await sharp(normalized.data)
+      const output = await sharp(normalized.data, { limitInputPixels: MAX_IMAGE_PIXELS })
         .resize({
           width: variant.maxSize,
           height: variant.maxSize,
@@ -61,7 +61,7 @@ export async function processImage(job: Job<ImageProcessingJob>) {
           Body: output.data,
           ContentType: "image/webp",
           ContentLength: output.data.byteLength,
-          Metadata: { source: image.objectKey, variant: variant.kind.toLowerCase() },
+          Metadata: { variant: variant.kind.toLowerCase() },
         }),
       );
 
@@ -71,6 +71,7 @@ export async function processImage(job: Job<ImageProcessingJob>) {
           imageId: image.id,
           kind: variant.kind,
           objectKey,
+          sourceContentHash: contentHash,
           mimeType: "image/webp",
           byteSize: BigInt(output.data.byteLength),
           width: output.info.width,
@@ -78,6 +79,7 @@ export async function processImage(job: Job<ImageProcessingJob>) {
         },
         update: {
           objectKey,
+          sourceContentHash: contentHash,
           mimeType: "image/webp",
           byteSize: BigInt(output.data.byteLength),
           width: output.info.width,
@@ -128,13 +130,13 @@ export async function processImage(job: Job<ImageProcessingJob>) {
     });
 
     return { imageId: image.id, variants: variants.length, tags: tagLabels.length };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown processing error";
+  } catch {
+    const message = "Die Bilddatei konnte nicht validiert oder verarbeitet werden";
     await prisma.image.update({
       where: { id: image.id },
-      data: { status: "FAILED", errorMessage: message.slice(0, 2_000) },
+      data: { status: "FAILED", errorMessage: message },
     });
-    throw error;
+    throw new Error(message);
   }
 }
 

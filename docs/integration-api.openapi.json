@@ -1,0 +1,519 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "MöbelDesignSuite Integration API",
+    "version": "1.0"
+  },
+  "servers": [
+    {
+      "url": "https://mds.example.test:3443/api/service/v1"
+    }
+  ],
+  "x-policy-version": 1,
+  "x-transport": {
+    "tls": "Mutual TLS with a dedicated private listener",
+    "requestBodyBytes": 4096,
+    "responseBodyBytes": 16384,
+    "deadlineMilliseconds": 5000,
+    "queryParameters": "none",
+    "pagination": "none"
+  },
+  "paths": {
+    "/capabilities": {
+      "get": {
+        "operationId": "integration.capabilities",
+        "summary": "Discover effective capabilities",
+        "security": [
+          {
+            "clientCertificate": [],
+            "serviceToken": []
+          }
+        ],
+        "x-scope": "integration.capabilities",
+        "x-license-feature": "design-service-api",
+        "x-data-class": "INTERNAL",
+        "x-resource-boundary": "tenant and token",
+        "x-actor": [
+          "MACHINE",
+          "DELEGATED"
+        ],
+        "x-delegated-roles": [
+          "user",
+          "manager",
+          "admin"
+        ],
+        "x-operation-requests-per-token-minute": 60,
+        "x-idempotency": "Read-only except metering and audit. Use a fresh delegated nonce on retry.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Delegation"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "string",
+                      "enum": [
+                        "1.0"
+                      ]
+                    },
+                    "policyVersion": {
+                      "type": "number",
+                      "enum": [
+                        1
+                      ]
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "MACHINE",
+                        "DELEGATED"
+                      ]
+                    },
+                    "capabilities": {
+                      "maxItems": 3,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "method": {
+                            "type": "string",
+                            "enum": [
+                              "GET",
+                              "POST"
+                            ]
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "dataClass": {
+                            "type": "string",
+                            "enum": [
+                              "INTERNAL"
+                            ]
+                          },
+                          "scope": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "method",
+                          "path",
+                          "dataClass",
+                          "scope"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "policyVersion",
+                    "mode",
+                    "capabilities"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimit"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/connection/verify": {
+      "post": {
+        "operationId": "integration.connection.verify",
+        "summary": "Verify and record this connection",
+        "security": [
+          {
+            "clientCertificate": [],
+            "serviceToken": []
+          }
+        ],
+        "x-scope": "integration.connection.verify",
+        "x-license-feature": "design-service-api",
+        "x-data-class": "INTERNAL",
+        "x-resource-boundary": "tenant and token",
+        "x-actor": [
+          "MACHINE",
+          "DELEGATED"
+        ],
+        "x-delegated-roles": [
+          "user",
+          "manager",
+          "admin"
+        ],
+        "x-operation-requests-per-token-minute": 12,
+        "x-idempotency": "Repeated connection verification updates the timestamp. Use a fresh delegated nonce on retry.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Delegation"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "verified"
+                      ]
+                    },
+                    "verifiedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    "version": {
+                      "type": "string",
+                      "enum": [
+                        "1.0"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "verifiedAt",
+                    "version"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimit"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/runs/cancel": {
+      "post": {
+        "operationId": "integration.run.cancel",
+        "summary": "Cancel the signed run for this binding",
+        "security": [
+          {
+            "clientCertificate": [],
+            "serviceToken": []
+          }
+        ],
+        "x-scope": "integration.run.cancel",
+        "x-license-feature": "design-service-api",
+        "x-data-class": "INTERNAL",
+        "x-resource-boundary": "tenant, account, binding, signed run",
+        "x-actor": [
+          "DELEGATED"
+        ],
+        "x-delegated-roles": [
+          "user",
+          "manager",
+          "admin"
+        ],
+        "x-operation-requests-per-token-minute": 30,
+        "x-idempotency": "Run cancellation is idempotent for 90 days. Generate a new signed nonce on each retry.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Delegation"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "cancelled"
+                      ]
+                    },
+                    "runId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "runId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimit"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "serviceToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "mds1"
+      },
+      "clientCertificate": {
+        "type": "mutualTLS"
+      }
+    },
+    "parameters": {
+      "Delegation": {
+        "in": "header",
+        "name": "X-MDS-Delegation",
+        "required": false,
+        "description": "Required for delegated accounts and forbidden in machine mode. See the integration protocol.",
+        "schema": {
+          "type": "string",
+          "maxLength": 3072
+        }
+      }
+    },
+    "headers": {
+      "RequestId": {
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Stable error code and correlation ID",
+        "headers": {
+          "X-Request-ID": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "error": {
+                  "type": "string",
+                  "enum": [
+                    "INVALID_REQUEST",
+                    "UNAUTHENTICATED",
+                    "FORBIDDEN",
+                    "NOT_AVAILABLE",
+                    "REPLAY",
+                    "RUN_CANCELLED",
+                    "BODY_TOO_LARGE",
+                    "UNSUPPORTED_MEDIA_TYPE",
+                    "RATE_LIMITED",
+                    "DEPENDENCY_UNAVAILABLE",
+                    "DEADLINE_EXCEEDED"
+                  ]
+                },
+                "requestId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": [
+                "error",
+                "requestId"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "RateLimit": {
+        "description": "Rate limit exceeded",
+        "headers": {
+          "X-Request-ID": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "Retry-After": {
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "error": {
+                  "type": "string",
+                  "enum": [
+                    "INVALID_REQUEST",
+                    "UNAUTHENTICATED",
+                    "FORBIDDEN",
+                    "NOT_AVAILABLE",
+                    "REPLAY",
+                    "RUN_CANCELLED",
+                    "BODY_TOO_LARGE",
+                    "UNSUPPORTED_MEDIA_TYPE",
+                    "RATE_LIMITED",
+                    "DEPENDENCY_UNAVAILABLE",
+                    "DEADLINE_EXCEEDED"
+                  ]
+                },
+                "requestId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": [
+                "error",
+                "requestId"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

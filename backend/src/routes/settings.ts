@@ -1,8 +1,10 @@
 import { Router } from "express";
 import { z } from "zod";
-import { requirePermission } from "../auth/middleware.js";
+import { refreshAssetLicense, requirePermission } from "../auth/middleware.js";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../lib/errors.js";
+
+import { assetAccess } from "../assets/access.js";
 
 const updateSchema = z.object({
   libraryDensity: z.enum(["COMFORTABLE", "COMPACT"]),
@@ -42,12 +44,13 @@ settingsRouter.put("/tenant", requirePermission("manageCompanySettings"), async 
 settingsRouter.get(
   "/overview",
   requirePermission("manageOwnTenantImages"),
+  refreshAssetLicense,
   async (request, response) => {
     const tenantId = request.auth!.user.tenant.id;
     const [images, sharedImages, tags, pendingTags] = await prisma.$transaction([
-      prisma.image.count({ where: { ownerTenantId: tenantId } }),
+      prisma.image.count({ where: { AND: [assetAccess(request.auth!), { ownerTenantId: tenantId }] } }),
       prisma.image.count({
-        where: { ownerTenantId: tenantId, visibility: { in: ["RESTRICTED", "PUBLIC"] } },
+        where: { AND: [assetAccess(request.auth!), { ownerTenantId: tenantId, assetScope: "SHARED" }] },
       }),
       prisma.tag.count(),
       prisma.tagProposal.count({ where: { tenantId, status: "PENDING" } }),

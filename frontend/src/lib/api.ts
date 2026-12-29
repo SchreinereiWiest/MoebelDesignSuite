@@ -1,4 +1,5 @@
 import type {
+  AssetArea,
   CollectionDetail,
   CollectionListResponse,
   DesignTag,
@@ -34,7 +35,7 @@ export type BackupImportResult = {
   sourceTenant: { id: string; name: string }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method || 'GET').toUpperCase()
   const csrfToken = document.cookie
     .split('; ')
@@ -187,6 +188,7 @@ export function listImages(input: {
   match?: 'all' | 'any'
   visibility?: ImageVisibility
   status?: string
+  area?: AssetArea
 } = {}) {
   const query = new URLSearchParams()
   if (input.page) query.set('page', String(input.page))
@@ -196,6 +198,7 @@ export function listImages(input: {
   if (input.match) query.set('match', input.match)
   if (input.visibility) query.set('visibility', input.visibility)
   if (input.status) query.set('status', input.status)
+  addArea(query, input.area)
   return request<ImageListResponse>(`/images?${query.toString()}`)
 }
 
@@ -230,6 +233,8 @@ export async function uploadImage(
     description?: string
     visibility: ImageVisibility
     rightsConfirmed: boolean
+    scope?: 'TENANT' | 'PERSONAL' | 'PROJECT'
+    projectId?: string
     tags: Array<{ name: string; category: Exclude<TagCategory, 'TECHNICAL'> }>
   },
   onProgress?: (progress: number) => void,
@@ -270,8 +275,16 @@ export async function uploadImage(
   })
 }
 
-export async function listTags() {
-  const response = await request<{ data: DesignTag[] }>('/tags')
+function addArea(query: URLSearchParams, area?: AssetArea) {
+  if (!area || area.scope === 'LIBRARY') return
+  query.set('scope', area.scope)
+  if (area.projectId) query.set('projectId', area.projectId)
+}
+
+export async function listTags(area?: AssetArea) {
+  const query = new URLSearchParams()
+  addArea(query, area)
+  const response = await request<{ data: DesignTag[] }>(`/tags?${query}`)
   return response.data
 }
 
@@ -290,8 +303,8 @@ export function createCollection(input: { name: string; description?: string }) 
   })
 }
 
-export function getCollection(id: string) {
-  return request<CollectionDetail>(`/collections/${id}`)
+export function getCollection(id: string, presentation = false) {
+  return request<CollectionDetail>(`/collections/${id}${presentation ? "/presentation" : ""}`)
 }
 
 export function updateCollection(id: string, input: { name?: string; description?: string | null }) {
@@ -330,4 +343,8 @@ export function updateCollectionItem(
 
 export function removeCollectionItem(collectionId: string, itemId: string) {
   return request<void>(`/collections/${collectionId}/items/${itemId}`, { method: 'DELETE' })
+}
+
+export function assetSource(url: string | null | undefined) {
+  return url?.startsWith('/api/images/') ? apiBaseUrl + url.slice(4) : url ?? undefined
 }

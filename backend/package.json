@@ -11,6 +11,8 @@
     "dev:worker": "prisma generate && tsx watch src/worker.ts",
     "start": "node dist/server.js",
     "start:worker": "node dist/worker.js",
+    "integration:contract": "node --import tsx src/scripts/export-integration-contract.ts",
+    "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "prisma generate && tsc --noEmit",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",

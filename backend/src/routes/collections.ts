@@ -1,8 +1,8 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../lib/errors.js";
-import { createDownloadUrl } from "../lib/s3.js";
+import { assetAccess, assetUrl } from "../assets/access.js";
 
 const idSchema = z.object({ id: z.string().uuid() });
 const itemIdSchema = z.object({ id: z.string().uuid(), itemId: z.string().uuid() });
@@ -34,6 +34,7 @@ export const collectionsRouter = Router();
 collectionsRouter.get("/", async (request, response) => {
   const query = listSchema.parse(request.query);
   const owner = collectionOwner(request);
+  const view = assetAccess(request.auth!);
   const where = {
     ...owner,
     ...(query.search ? { name: { contains: query.search, mode: "insensitive" as const } } : {}),
@@ -47,11 +48,12 @@ collectionsRouter.get("/", async (request, response) => {
       take: query.limit,
       include: {
         items: {
+          where: { image: { is: view } },
           orderBy: { sortOrder: "asc" },
           take: 4,
           include: { image: { include: { variants: true } } },
         },
-        _count: { select: { items: true } },
+        _count: { select: { items: { where: { image: { is: view } } } } },
       },
     }),
   ]);
@@ -66,13 +68,7 @@ collectionsRouter.get("/", async (request, response) => {
         updatedAt: collection.updatedAt,
         itemCount: collection._count.items,
         covers: await Promise.all(
-          collection.items.map(async ({ image }) => {
-            const thumbnail = image.variants.find((variant) => variant.kind === "THUMBNAIL");
-            return {
-              imageId: image.id,
-              url: thumbnail ? await createDownloadUrl(thumbnail.objectKey) : null,
-            };
-          }),
+          collection.items.map(async ({ image }) => ({ imageId: image.id, url: await assetUrl(image, "thumbnail") })),
         ),
       })),
     ),
@@ -95,12 +91,17 @@ collectionsRouter.post("/", async (request, response) => {
   response.status(201).json(collection);
 });
 
-collectionsRouter.get("/:id", async (request, response) => {
+collectionsRouter.get("/:id", (request, response) => readCollection(request, response, "view"));
+collectionsRouter.get("/:id/presentation", (request, response) => readCollection(request, response, "consultation"));
+
+async function readCollection(request: Request, response: Response, purpose: "view" | "consultation") {
   const { id } = idSchema.parse(request.params);
+  const access = assetAccess(request.auth!, purpose);
   const collection = await prisma.collection.findFirst({
     where: { id, ...collectionOwner(request) },
     include: {
       items: {
+        where: { image: { is: access } },
         orderBy: [{ zIndex: "asc" }, { sortOrder: "asc" }],
         include: {
           image: { include: { variants: true, tags: { include: { tag: true } } } },
@@ -113,16 +114,18 @@ collectionsRouter.get("/:id", async (request, response) => {
     throw new AppError(404, "Moodboard nicht gefunden");
   }
 
+  const unavailable = purpose === "view" && Boolean(await prisma.collectionItem.findFirst({
+    where: { collectionId: id, image: { isNot: access } }, select: { id: true },
+  }));
   response.json({
     id: collection.id,
+    hasUnavailableItems: unavailable,
     name: collection.name,
     description: collection.description,
     createdAt: collection.createdAt,
     updatedAt: collection.updatedAt,
     items: await Promise.all(
       collection.items.map(async (item) => {
-        const preview = item.image.variants.find((variant) => variant.kind === "PREVIEW");
-        const thumbnail = item.image.variants.find((variant) => variant.kind === "THUMBNAIL");
         return {
           id: item.id,
           imageId: item.imageId,
@@ -146,14 +149,14 @@ collectionsRouter.get("/:id", async (request, response) => {
               slug: tag.slug,
               category: tag.category,
             })),
-            url: await createDownloadUrl(preview?.objectKey ?? item.image.objectKey),
-            thumbnailUrl: thumbnail ? await createDownloadUrl(thumbnail.objectKey) : null,
+            url: await assetUrl(item.image, "preview", purpose),
+            thumbnailUrl: await assetUrl(item.image, "thumbnail", purpose),
           },
         };
       }),
     ),
   });
-});
+}
 
 collectionsRouter.patch("/:id", async (request, response) => {
   const { id } = idSchema.parse(request.params);
@@ -183,14 +186,7 @@ collectionsRouter.post("/:id/items", async (request, response) => {
   const image = await prisma.image.findFirst({
     where: {
       id: input.imageId,
-      ...(request.auth!.license?.features.includes("public-content")
-        ? {
-            OR: [
-              { ownerTenantId: request.auth!.user.tenant.id },
-              { visibility: { in: request.auth!.user.role === "public" ? ["PUBLIC"] : ["RESTRICTED", "PUBLIC"] } },
-            ],
-          }
-        : { ownerTenantId: request.auth!.user.tenant.id }),
+      ...assetAccess(request.auth!),
     },
   });
   if (!image) {
@@ -225,7 +221,7 @@ collectionsRouter.patch("/:id/items/:itemId", async (request, response) => {
   const { id, itemId } = itemIdSchema.parse(request.params);
   const input = updateItemSchema.parse(request.body);
   await ensureCollection(id, request);
-  const item = await prisma.collectionItem.findFirst({ where: { id: itemId, collectionId: id } });
+  const item = await prisma.collectionItem.findFirst({ where: { id: itemId, collectionId: id, image: { is: assetAccess(request.auth!) } } });
   if (!item) {
     throw new AppError(404, "Moodboard-Element nicht gefunden");
   }
@@ -236,7 +232,7 @@ collectionsRouter.patch("/:id/items/:itemId", async (request, response) => {
 collectionsRouter.delete("/:id/items/:itemId", async (request, response) => {
   const { id, itemId } = itemIdSchema.parse(request.params);
   await ensureCollection(id, request);
-  const item = await prisma.collectionItem.findFirst({ where: { id: itemId, collectionId: id } });
+  const item = await prisma.collectionItem.findFirst({ where: { id: itemId, collectionId: id, image: { is: assetAccess(request.auth!) } } });
   if (!item) {
     throw new AppError(404, "Moodboard-Element nicht gefunden");
   }

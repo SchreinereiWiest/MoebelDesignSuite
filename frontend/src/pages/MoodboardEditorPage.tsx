@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   ArrowLeft,
   BringToFront,
@@ -23,6 +24,7 @@ import { LoadingState } from '@/components/LoadingState'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
+  assetSource,
   deleteCollection,
   getCollection,
   removeCollectionItem,
@@ -57,6 +59,34 @@ export function MoodboardEditorPage() {
   const [editDescription, setEditDescription] = useState('')
   const [saving, setSaving] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState(false)
+  const [printBoard, setPrintBoard] = useState<CollectionDetail | null>(null)
+  const [printing, setPrinting] = useState(false)
+  const printRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    const clear = () => setPrintBoard(null)
+    window.addEventListener('afterprint', clear)
+    return () => window.removeEventListener('afterprint', clear)
+  }, [])
+
+  async function printApproved() {
+    setPrinting(true)
+    setError(null)
+    try {
+      const current = await getCollection(id, true)
+      if (!current.items.length) {
+        setError('Für dieses Moodboard sind keine Bilder zum Export freigegeben.')
+        return
+      }
+      flushSync(() => setPrintBoard(current))
+      const images = printRef.current?.querySelectorAll('img') ?? []
+      await Promise.allSettled(Array.from(images, (img) => img.decode()))
+      window.print()
+    } catch (e) {
+      setPrintBoard(null)
+      setError(e instanceof Error ? e.message : 'Export konnte nicht vorbereitet werden.')
+    } finally { setPrinting(false) }
+  }
 
   const load = useCallback(async () => {
     if (!id) return
@@ -180,13 +210,13 @@ export function MoodboardEditorPage() {
 
   const selectedItem = board?.items.find((item) => item.id === selectedItemId) || null
   const existingImageIds = useMemo(() => new Set(board?.items.map((item) => item.imageId) || []), [board])
-  const hasPrivateImages = board?.items.some((item) => item.image.visibility === 'PRIVATE') ?? false
 
   if (loading && !board) return <LoadingState label="Moodboard wird geöffnet …" />
   if (!board) return <EmptyState icon={LayoutDashboard} title="Moodboard nicht gefunden" description={error || 'Das angeforderte Konzept existiert nicht mehr.'} action={<Button asChild><Link to="/moodboards">Zur Übersicht</Link></Button>} />
 
   return (
-    <div className="mx-auto max-w-[100rem] print:max-w-none">
+    <>
+    <div className="mx-auto max-w-[100rem] print:hidden">
       <div className="print:hidden">
         <Link to="/moodboards" className="inline-flex items-center gap-2 text-xs font-semibold text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />Alle Moodboards</Link>
         <div className="mt-4 flex flex-col justify-between gap-5 xl:flex-row xl:items-end">
@@ -202,22 +232,16 @@ export function MoodboardEditorPage() {
               <button onClick={() => setMode('canvas')} className={cn('inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs font-semibold', mode === 'canvas' && 'bg-secondary')}><Maximize2 className="size-3.5" />Pinnwand</button>
               <button onClick={() => setMode('gallery')} className={cn('inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs font-semibold', mode === 'gallery' && 'bg-secondary')}><Grid2X2 className="size-3.5" />Galerie</button>
             </div>
-            <Button variant="outline" onClick={() => window.print()} disabled={hasPrivateImages || !board.items.length} title={hasPrivateImages ? 'Private Bilder müssen vor dem Export freigegeben werden.' : undefined}><Download className="size-4" />Export</Button>
+            <Button variant="outline" onClick={() => void printApproved()} disabled={printing || !board.items.length}><Download className="size-4" />Export</Button>
             <Button onClick={() => setAddOpen(true)}><ImagePlus className="size-4" />Bilder hinzufügen</Button>
           </div>
         </div>
-        {hasPrivateImages && (
-          <div className="mt-5 flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-            <LockKeyhole className="size-4 shrink-0" />Mindestens ein Bild ist privat. Setze die Freigabe auf „Beratung“ oder „Freigegeben“, bevor du das Moodboard präsentierst oder exportierst.
-          </div>
+        {board.hasUnavailableItems && (
+          <p className="mt-5 flex items-center gap-2 rounded-lg border border-border p-3 text-sm text-muted-foreground">
+            <LockKeyhole className="size-4 shrink-0" />Einige Inhalte sind nicht verfügbar.
+          </p>
         )}
         {error && <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>}
-      </div>
-
-      <div className="hidden print:mb-6 print:block">
-        <p className="text-xs uppercase tracking-[0.18em]">Wiest Design Suite · Moodboard</p>
-        <h1 className="mt-2 font-display text-4xl">{board.name}</h1>
-        {board.description && <p className="mt-2 text-sm text-muted-foreground">{board.description}</p>}
       </div>
 
       {!board.items.length ? (
@@ -238,7 +262,7 @@ export function MoodboardEditorPage() {
                   className={cn('absolute cursor-grab touch-none overflow-visible rounded-sm shadow-[0_10px_24px_rgba(45,38,30,0.18)] outline-none transition-shadow active:cursor-grabbing', selectedItemId === item.id && 'ring-2 ring-accent ring-offset-4 ring-offset-[#f0ede6]')}
                   style={{ left: item.x ?? 48, top: item.y ?? 48, width: item.width ?? 260, zIndex: item.zIndex, transform: `rotate(${item.rotation}deg)` }}
                 >
-                  <img src={item.image.url} alt={item.image.title || item.image.filename} className="block w-full rounded-sm" draggable={false} />
+                  <img src={assetSource(item.image.url)} alt={item.image.title || item.image.filename} className="block w-full rounded-sm" draggable={false} />
                   {item.rating && <span className={cn('absolute -right-3 -top-3 grid size-8 place-items-center rounded-full text-white shadow-md', item.rating === 'LIKE' ? 'bg-primary' : 'bg-[#9e4e3e]')}>{item.rating === 'LIKE' ? <ThumbsUp className="size-4" /> : <ThumbsDown className="size-4" />}</span>}
                   {item.note && <span className="absolute -bottom-5 left-4 max-w-[85%] rotate-[-1deg] bg-[#fff4b8] px-3 py-2 text-left text-[0.68rem] leading-4 text-[#4a4229] shadow-md">{item.note}</span>}
                 </button>
@@ -250,7 +274,7 @@ export function MoodboardEditorPage() {
             {selectedItem ? (
               <>
                 <div className="flex items-center gap-3">
-                  <img src={selectedItem.image.thumbnailUrl || selectedItem.image.url} alt="" className="size-14 rounded-lg object-cover" />
+                  <img src={assetSource(selectedItem.image.thumbnailUrl || selectedItem.image.url)} alt="" className="size-14 rounded-lg object-cover" />
                   <div className="min-w-0"><p className="truncate text-sm font-semibold">{selectedItem.image.title || selectedItem.image.filename}</p><p className="mt-1 text-xs text-muted-foreground">{VISIBILITY_LABELS[selectedItem.image.visibility]}</p></div>
                 </div>
                 <div className="mt-6 space-y-5">
@@ -273,7 +297,7 @@ export function MoodboardEditorPage() {
         <div className="mt-7 grid gap-5 sm:grid-cols-2 xl:grid-cols-3 print:grid-cols-3">
           {board.items.map((item) => (
             <article key={item.id} className="overflow-hidden rounded-[1.25rem] border border-border bg-card p-3 print:break-inside-avoid">
-              <img src={item.image.url} alt={item.image.title || item.image.filename} className="aspect-[4/3] w-full rounded-xl object-cover" />
+              <img src={assetSource(item.image.url)} alt={item.image.title || item.image.filename} className="aspect-[4/3] w-full rounded-xl object-cover" />
               <div className="p-2 pt-4"><div className="flex items-start justify-between gap-3"><div><h3 className="text-sm font-semibold">{item.image.title || item.image.filename}</h3><p className="mt-1 text-xs text-muted-foreground">{item.image.tags.slice(0, 3).map((tag) => tag.name).join(' · ')}</p></div><div className="print:hidden"><RatingButtons item={item} compact onChange={(rating) => void patchItem(item.id, { rating })} /></div></div>
                 <textarea value={item.note || ''} onChange={(event) => patchLocal(item.id, { note: event.target.value })} onBlur={() => void patchItem(item.id, { note: boardRef.current?.items.find((entry) => entry.id === item.id)?.note || null })} className="field mt-4 min-h-20 resize-none print:border-0 print:p-0" placeholder="Notiz oder Gestaltungswunsch …" />
                 <button onClick={() => void removeItem(item.id)} className="mt-3 inline-flex items-center gap-2 text-xs text-red-700 hover:underline print:hidden"><Trash2 className="size-3.5" />Entfernen</button>
@@ -300,6 +324,18 @@ export function MoodboardEditorPage() {
         </DialogContent>
       </Dialog>
     </div>
+    {printBoard && <section ref={printRef} className="hidden print:block">
+      <h1 className="font-display text-4xl">{printBoard.name}</h1>
+      {printBoard.description && <p className="mt-2 text-sm">{printBoard.description}</p>}
+      <div className="mt-5 grid grid-cols-3 gap-3">
+        {printBoard.items.map((item) => <article key={item.id} className="break-inside-avoid">
+          <img src={assetSource(item.image.url)} alt="" className="w-full rounded-md" />
+          <p className="mt-2 text-sm font-medium">{item.image.title || item.image.filename}</p>
+          {item.note && <p className="text-sm">{item.note}</p>}
+        </article>)}
+      </div>
+    </section>}
+    </>
   )
 }
 

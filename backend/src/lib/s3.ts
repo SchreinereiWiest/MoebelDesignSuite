@@ -11,6 +11,9 @@ import { env } from "../config/env.js";
 const s3Config = {
   region: env.S3_REGION,
   forcePathStyle: env.S3_FORCE_PATH_STYLE,
+  // Garage receives ordinary signed PUT requests for streamed backups and presigned uploads.
+  // The app verifies the original bytes and SHA-256 separately.
+  requestChecksumCalculation: "WHEN_REQUIRED" as const,
   credentials: {
     accessKeyId: env.S3_ACCESS_KEY_ID,
     secretAccessKey: env.S3_SECRET_ACCESS_KEY,
@@ -27,10 +30,6 @@ export const s3 = new S3Client({
 const s3Presigner = new S3Client({
   ...s3Config,
   endpoint: env.S3_PUBLIC_ENDPOINT ?? env.S3_ENDPOINT,
-  // A presigned browser upload has no body yet. The SDK's default CRC32 for
-  // an empty body would otherwise be embedded in the URL and rejected by
-  // Garage as soon as the browser sends the actual file contents.
-  requestChecksumCalculation: "WHEN_REQUIRED",
 });
 
 export async function ensureBucket() {
@@ -51,6 +50,7 @@ export async function ensureBucket() {
 export function createUploadUrl(input: {
   objectKey: string;
   contentType: string;
+  size: number;
 }) {
   return getSignedUrl(
     s3Presigner,
@@ -58,15 +58,16 @@ export function createUploadUrl(input: {
       Bucket: env.S3_BUCKET,
       Key: input.objectKey,
       ContentType: input.contentType,
+      ContentLength: input.size,
     }),
-    { expiresIn: env.S3_SIGNED_URL_TTL_SECONDS },
+    { expiresIn: env.S3_SIGNED_URL_TTL_SECONDS, signableHeaders: new Set(["content-type", "content-length"]) },
   );
 }
 
-export function createDownloadUrl(objectKey: string) {
+export function createDownloadUrl(objectKey: string, expiresIn = env.S3_SIGNED_URL_TTL_SECONDS) {
   return getSignedUrl(
     s3Presigner,
     new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }),
-    { expiresIn: env.S3_SIGNED_URL_TTL_SECONDS },
+    { expiresIn },
   );
 }

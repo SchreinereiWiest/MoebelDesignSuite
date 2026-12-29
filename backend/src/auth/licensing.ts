@@ -56,12 +56,14 @@ async function requestLicense(
   path: "validate" | "activate",
   tenant: AuthTenant,
   licenseKey?: string,
+  signal?: AbortSignal,
 ) {
   if (!env.LICENSE_SERVER_API_KEY) {
     throw new AppError(503, "LICENSE_SERVER_API_KEY ist für die Design Suite noch nicht konfiguriert");
   }
   let response: globalThis.Response;
   try {
+    const timeout = AbortSignal.timeout(env.LICENSE_SERVER_TIMEOUT_MS);
     response = await fetch(endpoint(`api/v1/licenses/${path}`), {
       method: "POST",
       headers: {
@@ -76,7 +78,8 @@ async function requestLicense(
         installation: { tenantId: tenant.id, companyName: tenant.name, tenantSlug: tenant.slug },
         ...(licenseKey ? { licenseKey } : {}),
       }),
-      signal: AbortSignal.timeout(env.LICENSE_SERVER_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      redirect: "error",
     });
   } catch {
     throw new AppError(503, "Der Lizenzserver ist nicht erreichbar");
@@ -93,10 +96,10 @@ async function requestLicense(
   return normalizeLicense(await response.json(), tenant);
 }
 
-export async function getSuiteLicense(tenant: AuthTenant, refresh = false) {
+export async function getSuiteLicense(tenant: AuthTenant, refresh = false, signal?: AbortSignal) {
   const cached = cache.get(tenant.id);
   if (!refresh && cached && cached.expiresAt > Date.now()) return cached.value;
-  const value = await requestLicense("validate", tenant);
+  const value = await requestLicense("validate", tenant, undefined, signal);
   cache.set(tenant.id, { value, expiresAt: Date.now() + env.LICENSE_CACHE_TTL_MS });
   return value;
 }

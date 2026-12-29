@@ -6,18 +6,20 @@ import {
 } from "@aws-sdk/client-s3";
 import { createHash, randomUUID } from "node:crypto";
 import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { Router } from "express";
 import unzipper, { type Entry } from "unzipper";
 import { z } from "zod";
+import type { AuthContext } from "../auth/types.js";
+import { assetAccess, imageMimeTypes } from "../assets/access.js";
+import { assetStorageErrors } from "../assets/storage.js";
 import { requirePermission } from "../auth/middleware.js";
 import { env } from "../config/env.js";
 import { prisma } from "../db/prisma.js";
-import type { Prisma } from "../generated/prisma/client.js";
 import { AppError } from "../lib/errors.js";
 import { s3 } from "../lib/s3.js";
 import { enqueueImageProcessing } from "../queues/image-processing.js";
 
-const supportedMimeTypes = ["image/avif", "image/jpeg", "image/png", "image/webp"] as const;
 const tagCategories = ["ROOM", "FURNITURE", "MATERIAL", "COLOR", "STYLE", "FEATURE", "TECHNICAL"] as const;
 const maxManifestBytes = 25 * 1024 * 1024;
 
@@ -30,7 +32,7 @@ const manifestSchema = z.object({
     originalName: z.string().min(1).max(255),
     title: z.string().max(160).nullable(),
     description: z.string().max(2_000).nullable(),
-    mimeType: z.enum(supportedMimeTypes),
+    mimeType: z.enum(imageMimeTypes),
     byteSize: z.string().regex(/^\d+$/),
     contentHash: z.string().regex(/^[a-f0-9]{64}$/),
     file: z.string().regex(/^files\/[a-f0-9]{64}\.(?:jpg|png|webp|avif)$/),
@@ -55,10 +57,8 @@ export const backupsRouter = Router();
 backupsRouter.get("/export", requirePermission("manageCompanySettings"), async (request, response) => {
   const { tenant } = request.auth!.user;
   const sourceImages = await prisma.image.findMany({
-    where: {
-      ownerTenantId: tenant.id,
-      status: { not: "PENDING_UPLOAD" },
-    },
+    where: assetAccess(request.auth!, "backup"),
+    take: env.MAX_BACKUP_IMAGES + 1,
     orderBy: { createdAt: "asc" },
     include: { tags: { include: { tag: true } } },
   });
@@ -68,7 +68,7 @@ backupsRouter.get("/export", requirePermission("manageCompanySettings"), async (
   }
 
   const images: ManifestImage[] = [];
-  const objectKeyByHash = new Map<string, string>();
+  const assetByHash = new Map<string, { id: string; key: string }>();
   for (const image of sourceImages) {
     let contentHash = image.contentHash;
     let byteSize = image.byteSize;
@@ -92,12 +92,12 @@ backupsRouter.get("/export", requirePermission("manageCompanySettings"), async (
       file: `files/${contentHash}.${extensionForMime(image.mimeType)}`,
       width: image.width,
       height: image.height,
-      metadata: image.metadata ?? null,
+      metadata: null,
       sourceVisibility: image.visibility,
       createdAt: image.createdAt.toISOString(),
       tags: image.tags.map(({ tag }) => ({ name: tag.name, slug: tag.slug, category: tag.category })),
     });
-    if (!objectKeyByHash.has(contentHash)) objectKeyByHash.set(contentHash, image.objectKey);
+    if (!assetByHash.has(contentHash)) assetByHash.set(contentHash, { id: image.id, key: image.objectKey });
   }
 
   const manifest: BackupManifest = {
@@ -119,19 +119,19 @@ backupsRouter.get("/export", requirePermission("manageCompanySettings"), async (
   archive.on("warning", (error: ArchiverError) => {
     if (error.code !== "ENOENT") archive.emit("error", error);
   });
-  archive.pipe(response);
+  const download = pipeline(archive, response);
   archive.append(JSON.stringify(manifest, null, 2), { name: "manifest.json" });
 
   const appendedFiles = new Set<string>();
   for (const image of images) {
     if (appendedFiles.has(image.file)) continue;
     appendedFiles.add(image.file);
-    const objectKey = objectKeyByHash.get(image.contentHash);
-    if (!objectKey) throw new AppError(500, `Quelldatei für ${image.originalName} fehlt`);
-    archive.append(streamStoredObject(objectKey), { name: image.file, store: true });
+    const asset = assetByHash.get(image.contentHash);
+    if (!asset) throw new AppError(500, "Die Quelldatei fehlt");
+    archive.append(streamStoredObject(asset, request.auth!), { name: image.file, store: true });
   }
 
-  await archive.finalize();
+  await Promise.all([archive.finalize(), download]);
 });
 
 backupsRouter.post("/import", requirePermission("manageCompanySettings"), async (request, response) => {
@@ -210,7 +210,7 @@ backupsRouter.post("/import", requirePermission("manageCompanySettings"), async 
           if (image.file !== expectedFile) throw new AppError(400, `Ungültiger Dateipfad für ${image.originalName}`);
         }
         importByFile = uniqueImagesByFile(manifest.images);
-        preexistingHashes = await tenantContentHashes(tenantId);
+        preexistingHashes = await tenantContentHashes(request.auth!);
         existingHashes = new Set(preexistingHashes);
         skippedDuplicates = manifest.images.length - importByFile.size
           + [...importByFile.values()].filter((image) => existingHashes.has(image.contentHash)).length;
@@ -293,7 +293,7 @@ backupsRouter.post("/import", requirePermission("manageCompanySettings"), async 
         recordCreated = await prisma.$transaction(async (transaction) => {
           await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${image.contentHash}))`;
           const duplicate = await transaction.image.findFirst({
-            where: { ownerTenantId: tenantId, contentHash: image.contentHash },
+            where: { AND: [assetAccess(request.auth!, "backup"), { assetScope: "TENANT", contentHash: image.contentHash }] },
             select: { id: true },
           });
           if (duplicate) return false;
@@ -309,9 +309,9 @@ backupsRouter.post("/import", requirePermission("manageCompanySettings"), async 
               contentHash: image.contentHash,
               width: image.width,
               height: image.height,
-              ...(image.metadata !== null ? { metadata: image.metadata as Prisma.InputJsonValue } : {}),
               status: "QUEUED",
               visibility: "PRIVATE",
+              source: "BACKUP",
               ownerTenantId: tenantId,
               ownerUserId: userId,
               createdAt: new Date(image.createdAt),
@@ -390,17 +390,21 @@ async function hashStoredObject(objectKey: string) {
   return { hash: hash.digest("hex"), bytes };
 }
 
-function streamStoredObject(objectKey: string) {
+function streamStoredObject(asset: { id: string; key: string }, auth: AuthContext) {
   return Readable.from((async function* () {
-    const object = await s3.send(new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }));
-    if (!object.Body) throw new AppError(500, `Gespeicherte Bilddatei ${objectKey} fehlt`);
+    const visible = await prisma.image.findFirst({
+      where: { AND: [assetAccess(auth, "backup"), { id: asset.id, objectKey: asset.key }] }, select: { id: true },
+    });
+    if (!visible) throw new AppError(409, "Die Bildfreigabe wurde geändert");
+    const object = await s3.send(new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: asset.key }));
+    if (!object.Body) throw new AppError(500, "Gespeicherte Bilddatei fehlt");
     for await (const chunk of object.Body as AsyncIterable<Uint8Array>) yield chunk;
   })());
 }
 
-async function tenantContentHashes(tenantId: string) {
+async function tenantContentHashes(auth: AuthContext) {
   const images = await prisma.image.findMany({
-    where: { ownerTenantId: tenantId, status: { not: "PENDING_UPLOAD" } },
+    where: { AND: [assetAccess(auth, "backup"), { assetScope: "TENANT" }] },
     select: { id: true, objectKey: true, contentHash: true },
   });
   const hashes = new Set<string>();
@@ -472,3 +476,5 @@ async function deleteObjectKeys(keys: string[]) {
     }));
   }
 }
+
+backupsRouter.use(assetStorageErrors);

@@ -37,6 +37,15 @@ const envSchema = z.object({
   COOKIE_SECURE: booleanFromString,
   PUBLIC_LOGIN_KEY: z.string().min(24).optional(),
   GLOBAL_TAG_CURATOR_USER_IDS: z.string().default(""),
+  SERVICE_API_ENABLED: booleanFromString,
+  SERVICE_API_AUDIENCE: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,159}$/).optional(),
+  SERVICE_API_PORT: z.coerce.number().int().min(1024).max(65535).default(3443),
+  SERVICE_API_HOST: z.string().default("127.0.0.1"),
+  SERVICE_API_TLS_CERT_FILE: z.string().min(1).optional(),
+  SERVICE_API_TLS_KEY_FILE: z.string().min(1).optional(),
+  SERVICE_API_CLIENT_CA_FILE: z.string().min(1).optional(),
+  SERVICE_IDENTITY_URL: z.url({ protocol: /^https$/ }).optional(),
+  SERVICE_IDENTITY_TOKEN_FILE: z.string().min(1).optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -47,6 +56,16 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+if (env.SERVICE_API_ENABLED && (!env.SERVICE_API_AUDIENCE || env.PORT === env.SERVICE_API_PORT ||
+  !env.SERVICE_API_TLS_CERT_FILE || !env.SERVICE_API_TLS_KEY_FILE || !env.SERVICE_API_CLIENT_CA_FILE)) {
+  throw new Error("The integration listener requires a separate port, audience and TLS certificate, key and client CA files");
+}
+if (env.SERVICE_IDENTITY_URL) {
+  const url = new URL(env.SERVICE_IDENTITY_URL);
+  if (!env.SERVICE_IDENTITY_TOKEN_FILE || url.username || url.password || url.search || url.hash) {
+    throw new Error("The integration identity resolver requires a fixed HTTPS endpoint and a token file");
+  }
+}
 
 export const allowedOrigins = env.CORS_ORIGIN.split(",")
   .map((origin) => origin.trim())

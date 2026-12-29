@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Filter, Grid2X2, Images, LayoutGrid, ListFilter, Plus, Search, X } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
+import { AssetAreaPicker } from '@/components/AssetAreaPicker'
 import { AddToMoodboardDialog } from '@/components/AddToMoodboardDialog'
 import { EmptyState } from '@/components/EmptyState'
 import { ImageCard } from '@/components/ImageCard'
@@ -12,17 +13,19 @@ import { listImages, listTags } from '@/lib/api'
 import { DESIGN_GROUPS } from '@/lib/design-options'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/features/auth/auth-context'
-import type { DesignTag, ImageSummary, ImageVisibility } from '@/types'
+import type { AssetArea, DesignTag, ImageSummary, ImageVisibility } from '@/types'
 
 export function LibraryPage() {
   const { session } = useAuth()
   const permissions = session!.permissions
   const [searchParams, setSearchParams] = useSearchParams()
+  const [area, setArea] = useState<AssetArea>({ scope: 'LIBRARY' })
   const [search, setSearch] = useState(searchParams.get('search') || '')
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
   const [visibility, setVisibility] = useState<ImageVisibility | ''>('')
   const [match, setMatch] = useState<'all' | 'any'>('all')
   const [page, setPage] = useState(1)
+  const requestId = useRef(0)
   const [images, setImages] = useState<ImageSummary[]>([])
   const [total, setTotal] = useState(0)
   const [knownTags, setKnownTags] = useState<DesignTag[]>([])
@@ -40,10 +43,16 @@ export function LibraryPage() {
   const counts = useMemo(() => new Map(knownTags.map((tag) => [tag.slug, tag.imageCount ?? 0])), [knownTags])
 
   const load = useCallback(async () => {
-    setLoading(true)
+    const id = ++requestId.current
     setError(null)
+    if (area.scope === 'PROJECT' && !area.projectId) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
     try {
       const response = await listImages({
+        area,
         page,
         limit: 24,
         search: currentSearch,
@@ -51,18 +60,23 @@ export function LibraryPage() {
         match,
         visibility: visibility || undefined,
       })
-      setImages(response.data)
-      setTotal(response.total)
+      if (id === requestId.current) {
+        setImages(response.data)
+        setTotal(response.total)
+      }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Bibliothek konnte nicht geladen werden.')
+      if (id === requestId.current) setError(caught instanceof Error ? caught.message : 'Bibliothek konnte nicht geladen werden.')
     } finally {
-      setLoading(false)
+      if (id === requestId.current) setLoading(false)
     }
-  }, [currentSearch, match, page, selectedTagList, visibility])
+  }, [area, currentSearch, match, page, selectedTagList, visibility])
 
   useEffect(() => {
-    void listTags().then(setKnownTags).catch(() => undefined)
-  }, [])
+    if (area.scope === 'PROJECT' && !area.projectId) return
+    let active = true
+    void listTags(area).then((tags) => { if (active) setKnownTags(tags) }).catch(() => undefined)
+    return () => { active = false }
+  }, [area])
 
   useEffect(() => {
     let active = true
@@ -124,6 +138,14 @@ export function LibraryPage() {
       </div>
 
       <div className="mt-8 flex flex-wrap items-center gap-3 border-y border-border py-4">
+        <div className="w-full sm:w-48"><AssetAreaPicker area={area} onChange={(next) => {
+          requestId.current++
+          setArea(next)
+          setImages([])
+          setKnownTags([])
+          setTotal(0)
+          setPage(1)
+        }} /></div>
         <form onSubmit={submitSearch} className="relative min-w-56 flex-1 sm:max-w-lg">
           <Search className="absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <input value={search} onChange={(event) => setSearch(event.target.value)} className="field pl-10" placeholder="Titel, Dateiname oder Notiz suchen …" />
@@ -191,7 +213,9 @@ export function LibraryPage() {
             )}
           </div>
 
-          {loading ? <LoadingState label="Inspirationen werden kuratiert …" /> : error ? (
+          {area.scope === 'PROJECT' && !area.projectId ? <EmptyState icon={Images}
+            title="Projektbereich auswählen" description="Wähle ein freigegebenes Projekt, um seine Bilder zu sehen." /> :
+            loading ? <LoadingState label="Inspirationen werden kuratiert …" /> : error ? (
             <EmptyState icon={Images} title="Bibliothek nicht erreichbar" description={error} action={<Button onClick={() => void load()}>Erneut laden</Button>} />
           ) : images.length ? (
             <div className={cn('grid gap-x-3 gap-y-8 sm:grid-cols-2 md:grid-cols-3', compact ? 'xl:grid-cols-5 2xl:grid-cols-6' : 'xl:grid-cols-4 2xl:grid-cols-5')}>
@@ -213,7 +237,7 @@ export function LibraryPage() {
         </section>
       </div>
 
-      {permissions.uploadImages && <UploadDialog open={uploadOpen} onOpenChange={setUploadOpen} onUploaded={load} />}
+      {permissions.uploadImages && <UploadDialog key={`${area.scope}:${area.projectId ?? ''}`} initialArea={area} open={uploadOpen} onOpenChange={setUploadOpen} onUploaded={load} />}
       <ImageDetailDialog image={selectedImage} open={detailOpen} onOpenChange={setDetailOpen} onChanged={load} />
       {permissions.useMoodboards && <AddToMoodboardDialog image={selectedImage} open={saveOpen} onOpenChange={setSaveOpen} />}
     </div>

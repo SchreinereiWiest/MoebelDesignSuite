@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Archive, BadgeCheck, Building2, Database, Download, ImageIcon, KeyRound, LoaderCircle, LogOut, Save, Settings2, ShieldCheck, Tags, Upload, UserRound } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useAuth } from '@/features/auth/auth-context'
@@ -9,11 +9,16 @@ import { activateLicense, getImageBackupExportUrl, getSettingsOverview, getTagPr
 import { CATEGORY_LABELS } from '@/lib/design-options'
 import type { TagCategory, TagProposal, TagSuggestion, TenantSettings } from '@/types'
 
+import { IntegrationSettings } from '@/features/settings/IntegrationSettings'
+import { AssetPrivacySettings } from '@/features/settings/AssetPrivacySettings'
+
 const categoryOptions = Object.keys(CATEGORY_LABELS) as TagCategory[]
 
 export function SettingsPage() {
   const backupInputRef = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
+  const [query] = useSearchParams()
+  const assetId = query.get('asset') ?? ''
   const { session, logout, refresh } = useAuth()
   const [loggingOut, setLoggingOut] = useState(false)
   const [licenseKey, setLicenseKey] = useState('')
@@ -31,6 +36,8 @@ export function SettingsPage() {
   const [backupProgress, setBackupProgress] = useState(0)
 
   const canSeeManagement = Boolean(session?.permissions.viewLicense)
+  const canManagePolicy = Boolean(session?.permissions.manageOwnTenantImages)
+  const canIntegrate = Boolean(session?.permissions.manageCompanySettings && session.license.features.includes('design-service-api'))
   const activeLicense = session?.license.status === 'active'
 
   useEffect(() => {
@@ -172,11 +179,13 @@ export function SettingsPage() {
         </div>
       )}
 
-      <Tabs defaultValue="account" className="mt-8">
+      <Tabs defaultValue={assetId && canManagePolicy && activeLicense ? "privacy" : "account"} className="mt-8">
         <TabsList className="max-w-full overflow-x-auto">
           <TabsTrigger value="account">Benutzer</TabsTrigger>
           {canSeeManagement && <TabsTrigger value="license">Lizenz</TabsTrigger>}
           {canSeeManagement && activeLicense && <TabsTrigger value="library">Bilddaten</TabsTrigger>}
+          {canManagePolicy && activeLicense && <TabsTrigger value="privacy">Datenschutz</TabsTrigger>}
+          {canIntegrate && activeLicense && <TabsTrigger value="integrations">Integrationen</TabsTrigger>}
           {permissions.proposeTags && activeLicense && <TabsTrigger value="tags">Tags</TabsTrigger>}
         </TabsList>
 
@@ -338,6 +347,12 @@ export function SettingsPage() {
             </div>
           </Panel>
         </TabsContent>
+        {canManagePolicy && activeLicense && <TabsContent value="privacy" className="mt-6">
+          <AssetPrivacySettings initialId={assetId} admin={permissions.manageCompanySettings} />
+        </TabsContent>}
+        {canIntegrate && activeLicense && <TabsContent value="integrations" className="mt-6">
+          <IntegrationSettings />
+        </TabsContent>}
       </Tabs>
     </div>
   )

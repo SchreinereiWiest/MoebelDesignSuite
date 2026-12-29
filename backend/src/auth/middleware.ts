@@ -71,3 +71,14 @@ export function requireLicenseFeature(feature: string) {
     return next();
   };
 }
+
+export async function refreshAssetLicense(request: Request, response: Response, next: NextFunction) {
+  if (!request.auth) return next(new AppError(401, "Nicht angemeldet"));
+  const license = await getSuiteLicense(request.auth.user.tenant, true, AbortSignal.timeout(3_000));
+  request.auth.license = license;
+  response.set("Cache-Control", "no-store");
+  if (license.status !== "active" || (license.validUntil && !(Date.parse(license.validUntil) > Date.now()))) {
+    return next(new AppError(403, "Die Design Suite ist für dieses Unternehmen nicht freigeschaltet"));
+  }
+  return next();
+}

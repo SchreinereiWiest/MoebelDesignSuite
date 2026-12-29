@@ -73,6 +73,17 @@ model Image {
   ownerUserId     String?          @map("owner_user_id") @db.Uuid
   rightsConfirmedAt DateTime?      @map("rights_confirmed_at")
   rightsConfirmedBy String?        @map("rights_confirmed_by") @db.Uuid
+  assetScope      AssetScope       @default(TENANT) @map("asset_scope")
+  dataClass       AssetDataClass   @default(UNKNOWN) @map("data_class")
+  projectId       String?          @map("project_id") @db.Uuid
+  project         AssetProject?    @relation(fields: [ownerTenantId, projectId], references: [tenantId, id], onDelete: Restrict)
+  source          AssetSource     @default(LEGACY)
+  sourceRef       String?         @map("source_ref") @db.VarChar(240)
+  rightsEvidence  String?         @map("rights_evidence") @db.VarChar(500)
+  displayAllowed  Boolean         @default(true) @map("display_allowed")
+  analysisAllowed Boolean         @default(false) @map("analysis_allowed")
+  exportAllowed   Boolean         @default(false) @map("export_allowed")
+  policyRevision  Int             @default(1) @map("policy_revision")
   errorMessage    String?          @map("error_message")
   createdAt       DateTime         @default(now()) @map("created_at")
   updatedAt       DateTime         @updatedAt @map("updated_at")
@@ -84,6 +95,7 @@ model Image {
   @@index([visibility])
   @@index([ownerTenantId, visibility])
   @@index([ownerTenantId, contentHash])
+  @@index([ownerTenantId, assetScope, projectId])
   @@index([createdAt])
   @@map("images")
 }
@@ -92,6 +104,7 @@ model ImageVariant {
   id        String           @id @default(uuid()) @db.Uuid
   imageId   String           @map("image_id") @db.Uuid
   kind      ImageVariantKind
+  sourceContentHash String? @map("source_content_hash") @db.VarChar(64)
   objectKey String           @unique @map("object_key")
   mimeType  String           @map("mime_type")
   byteSize  BigInt           @map("byte_size")
@@ -215,4 +228,190 @@ model CollectionItem {
   @@index([collectionId, sortOrder])
   @@index([imageId])
   @@map("collection_items")
+}
+
+enum ServiceMode {
+  MACHINE
+  DELEGATED
+}
+
+model ServiceAccount {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  tenantName   String    @map("tenant_name")
+  tenantSlug   String    @map("tenant_slug")
+  name         String
+  purpose      String
+  mode         ServiceMode
+  audience     String
+  active       Boolean   @default(false)
+  scopes       String[]
+  grantVersion Int       @default(1) @map("grant_version")
+  policyVersion Int      @default(1) @map("policy_version")
+  rateLimit    Int       @map("rate_limit")
+  issuer       String?
+  publicKey    String?   @map("public_key")
+  keyId        String?   @map("key_id")
+  createdBy    String    @map("created_by") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at")
+  tokens       ApiToken[]
+  bindings     ServiceBinding[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, createdAt, id])
+  @@map("service_accounts")
+}
+
+model ApiToken {
+  id             String         @id @default(uuid()) @db.Uuid
+  tenantId       String         @map("tenant_id") @db.Uuid
+  accountId      String         @map("account_id") @db.Uuid
+  label          String
+  prefix         String
+  verifier       String         @db.Char(64)
+  scopes         String[]
+  rateLimit      Int            @map("rate_limit")
+  grantVersion   Int            @default(1) @map("grant_version")
+  policyVersion  Int            @default(1) @map("policy_version")
+  expiresAt      DateTime       @map("expires_at")
+  revokedAt      DateTime?      @map("revoked_at")
+  rotatedAt      DateTime?      @map("rotated_at")
+  lastUsedAt     DateTime?      @map("last_used_at")
+  lastVerifiedAt DateTime?      @map("last_verified_at")
+  createdBy      String         @map("created_by") @db.Uuid
+  createdAt      DateTime       @default(now()) @map("created_at")
+  account        ServiceAccount @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, accountId, createdAt, id])
+  @@map("api_tokens")
+}
+
+model ServiceBinding {
+  id        String         @id @default(uuid()) @db.Uuid
+  tenantId  String         @map("tenant_id") @db.Uuid
+  accountId String         @map("account_id") @db.Uuid
+  issuer    String
+  subject   String
+  userId    String         @map("user_id") @db.Uuid
+  createdBy String         @map("created_by") @db.Uuid
+  createdAt DateTime       @default(now()) @map("created_at")
+  revokedAt DateTime?      @map("revoked_at")
+  account   ServiceAccount @relation(fields: [tenantId, accountId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, accountId, issuer, subject])
+  @@index([tenantId, accountId, createdAt, id])
+  @@map("service_bindings")
+}
+
+model ServiceNonce {
+  accountId String   @map("account_id") @db.Uuid
+  nonce     String
+  expiresAt DateTime @map("expires_at")
+
+  @@id([accountId, nonce])
+  @@index([expiresAt])
+  @@map("service_nonces")
+}
+
+model ServiceRunCancellation {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  accountId String   @map("account_id") @db.Uuid
+  bindingId String   @map("binding_id") @db.Uuid
+  runId     String   @map("run_id") @db.Uuid
+  expiresAt DateTime @map("expires_at")
+
+  @@id([tenantId, accountId, bindingId, runId])
+  @@index([expiresAt])
+  @@map("service_run_cancellations")
+}
+
+model IntegrationCounter {
+  key       String   @id
+  count     Int
+  expiresAt DateTime @map("expires_at")
+
+  @@index([expiresAt])
+  @@map("integration_counters")
+}
+
+model IntegrationAudit {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  accountId     String?  @map("account_id") @db.Uuid
+  tokenId       String?  @map("token_id") @db.Uuid
+  actorId       String?  @map("actor_id") @db.Uuid
+  approverId    String?  @map("approver_id") @db.Uuid
+  resourceId    String?  @map("resource_id") @db.Uuid
+  runId         String?  @map("run_id") @db.Uuid
+  jobId         String?  @map("job_id") @db.Uuid
+  requestId     String   @map("request_id") @db.Uuid
+  operation     String
+  result        String
+  reason        String?
+  policyVersion Int      @default(1) @map("policy_version")
+  schemaVersion String   @default("1.0") @map("schema_version")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([tenantId, createdAt, id])
+  @@index([createdAt])
+  @@map("integration_audit")
+}
+
+model IntegrationSetting {
+  tenantId       String  @id @map("tenant_id") @db.Uuid
+  aiEnabled      Boolean @default(false) @map("ai_enabled")
+  pauseNewJobs   Boolean @default(true) @map("pause_new_jobs")
+  maxBatchImages Int     @default(100) @map("max_batch_images")
+  maxActiveJobs  Int     @default(1) @map("max_active_jobs")
+  @@map("integration_settings")
+}
+
+enum AssetScope {
+  TENANT
+  PERSONAL
+  PROJECT
+  STAGING
+  SHARED
+}
+
+enum AssetDataClass {
+  UNKNOWN
+  PUBLIC
+  INTERNAL
+  PERSONAL
+  CONFIDENTIAL
+  RESTRICTED
+  SECRET
+}
+
+enum AssetSource {
+  LEGACY
+  UPLOAD
+  BACKUP
+}
+
+model AssetProject {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  name      String
+  createdBy String    @map("created_by") @db.Uuid
+  archived  Boolean   @default(false)
+  images    Image[]
+  grants    AssetProjectGrant[]
+
+  @@unique([tenantId, id])
+  @@map("asset_projects")
+}
+
+model AssetProjectGrant {
+  tenantId  String       @map("tenant_id") @db.Uuid
+  projectId String       @map("project_id") @db.Uuid
+  userId    String       @map("user_id") @db.Uuid
+  canManage Boolean      @default(false) @map("can_manage")
+  grantedBy String       @map("granted_by") @db.Uuid
+  project   AssetProject @relation(fields: [tenantId, projectId], references: [tenantId, id], onDelete: Cascade)
+
+  @@id([tenantId, projectId, userId])
+  @@map("asset_project_grants")
 }

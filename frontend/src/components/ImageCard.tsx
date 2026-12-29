@@ -1,3 +1,4 @@
+import { assetSource } from '@/lib/api'
 import { BookmarkPlus, CircleAlert, Clock3, Eye, LockKeyhole, Users } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { ImageSummary } from '@/types'
@@ -32,7 +33,7 @@ export function ImageCard({
         />
         {image.thumbnailUrl ? (
           <img
-            src={image.thumbnailUrl}
+            src={assetSource(image.thumbnailUrl)}
             alt={title}
             className="size-full object-cover transition duration-500 group-hover:scale-[1.03]"
             loading="lazy"

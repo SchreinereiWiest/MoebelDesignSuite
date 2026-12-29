@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, FileImage, ImagePlus, LoaderCircle, Trash2, UploadCloud } from 'lucide-react'
+import { AssetAreaPicker } from '@/components/AssetAreaPicker'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -10,7 +11,7 @@ import {
 import { DESIGN_GROUPS } from '@/lib/design-options'
 import { uploadImage } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import type { ImageVisibility } from '@/types'
+import type { AssetArea, ImageVisibility } from '@/types'
 
 const acceptedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/avif']
 const maxFileSize = 50 * 1024 * 1024
@@ -27,12 +28,15 @@ export function UploadDialog({
   open,
   onOpenChange,
   onUploaded,
+  initialArea = { scope: 'LIBRARY' },
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onUploaded?: () => void
+  initialArea?: AssetArea
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const [area, setArea] = useState(initialArea)
   const [queue, setQueue] = useState<File[]>([])
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -123,7 +127,7 @@ export function UploadDialog({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
-    if (!file) return
+    if (!file || (area.scope === 'PROJECT' && !area.projectId)) return
     setPhase('uploading')
     setProgress(0)
     setError(null)
@@ -136,6 +140,8 @@ export function UploadDialog({
           description: description.trim(),
           visibility,
           rightsConfirmed,
+          scope: area.scope === 'LIBRARY' ? 'TENANT' : area.scope,
+          projectId: area.projectId,
           tags: allOptions
             .filter((option) => selectedTags.has(option.slug))
             .map(({ name, category }) => ({ name, category })),
@@ -157,6 +163,7 @@ export function UploadDialog({
   function resetAndClose() {
     if (phase === 'uploading') return
     setQueue([])
+    setArea(initialArea)
     setUploadedCount(0)
     setDragging(false)
     prepareEditor(null)
@@ -235,8 +242,7 @@ export function UploadDialog({
                 <div className="rounded-2xl border border-border bg-muted/45 p-3">
                   <div className="flex items-center gap-4">
                     <div
-                      className="relative shrink-0 overflow-hidden rounded-xl bg-secondary"
-                      style={{ width: 480, height: 480, minWidth: 96, minHeight: 96, flexBasis: 480 }}
+                      className="relative aspect-square w-20 shrink-0 overflow-hidden rounded-xl bg-secondary sm:w-36 md:w-48"
                     >
                       {previewUrl && (
                         <img
@@ -290,19 +296,26 @@ export function UploadDialog({
               />
 
               <fieldset disabled={!file || phase === 'uploading'} className="disabled:opacity-60">
+                <div className="mt-6 max-w-sm">
+                  <AssetAreaPicker area={area} access="manage" onChange={(next) => {
+                    setArea(next)
+                    setVisibility('PRIVATE')
+                    setRightsConfirmed(false)
+                  }} />
+                </div>
                 <div className="mt-6 grid gap-5 sm:grid-cols-2">
                   <label>
                     <span className="field-label">Titel</span>
                     <input value={title} onChange={(event) => setTitle(event.target.value)} className="field" placeholder="Kurzer, beschreibender Titel" />
                   </label>
-                  <label>
+                  {area.scope === 'LIBRARY' && <label>
                     <span className="field-label">Freigabe</span>
                     <select value={visibility} onChange={(event) => setVisibility(event.target.value as ImageVisibility)} className="field">
                       <option value="PRIVATE">Nur für die eigene Firma</option>
                       <option value="RESTRICTED">Für andere Firmen freigeben</option>
                       <option value="PUBLIC">Auch öffentlich freigeben</option>
                     </select>
-                  </label>
+                  </label>}
                 </div>
                 {visibility !== 'PRIVATE' && (
                   <label className="mt-4 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -368,7 +381,7 @@ export function UploadDialog({
                     Aktuelles verwerfen
                   </Button>
                 )}
-                <Button type="submit" disabled={!file || phase === 'uploading' || (visibility !== 'PRIVATE' && !rightsConfirmed)}>
+                <Button type="submit" disabled={!file || phase === 'uploading' || (area.scope === 'PROJECT' && !area.projectId) || (visibility !== 'PRIVATE' && !rightsConfirmed)}>
                   {phase === 'uploading' ? <LoaderCircle className="size-4 animate-spin" /> : <FileImage className="size-4" />}
                   {phase === 'uploading' ? 'Wird hochgeladen' : queue.length > 1 ? 'Hochladen & nächstes' : 'Bild hochladen'}
                 </Button>
