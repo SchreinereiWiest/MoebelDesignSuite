@@ -60,6 +60,9 @@ export async function retainIntegrationRecords() {
   await prisma.$transaction(async (tx) => {
     const rows = await tx.$queryRaw<{ locked: boolean }[]>`SELECT pg_try_advisory_xact_lock(6783441) AS locked`;
     if (!rows[0]?.locked) return;
+    await tx.servicePairing.deleteMany({ where: { accountId: null, createdAt: { lt: new Date(now.getTime() - 86_400_000) } } });
+    await tx.pairingExchange.deleteMany({ where: { expiresAt: { lt: auditCutoff(now.getTime()) } } });
+    await tx.integrationDraft.deleteMany({ where: { expiresAt: { lte: now } } });
     await tx.serviceNonce.deleteMany({ where: { expiresAt: { lte: now } } });
     await tx.integrationCounter.deleteMany({ where: { expiresAt: { lte: now } } });
     await tx.serviceRunCancellation.deleteMany({ where: { expiresAt: { lte: now } } });

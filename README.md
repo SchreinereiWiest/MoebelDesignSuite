@@ -51,7 +51,7 @@ Vor dem ersten Start mit dem erweiterten Modell muss die neue Prisma-Migration m
 
 ## Private Integrations-API
 
-Die Suite kann für Hermes, Carpenters und andere autorisierte Clients eine separate, standardmäßig deaktivierte HTTPS-Schnittstelle mit Dienstkonten, Scopes und verifizierter Delegation bereitstellen. Tenant-Admins verwalten die Zugänge und das Audit unter **Einstellungen → Integrationen**. [Betriebsanleitung und API-Vertrag](docs/integration-api.md)
+Die Suite kann für Hermes, Carpenters und andere autorisierte Clients eine separate, standardmäßig deaktivierte HTTPS-Schnittstelle mit Dienstkonten, Scopes und verifizierter Delegation bereitstellen. Tenant-Admins verwalten die Zugänge und das Audit unter **Einstellungen → Integrationen**. [Betriebsanleitung und API-Vertrag](docs/integration-api.md) · [Harness-Pairing und Compute](docs/harness-pairing.md)
 
 ## Schnellstart mit lokalen Infrastruktur-Containern
 

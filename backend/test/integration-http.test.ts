@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID, randomBytes, generateKeyPairSync, sign, createHash } from "node:crypto";
+import { randomUUID, randomBytes, generateKeyPairSync, sign, createHash, X509Certificate } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
@@ -51,6 +51,15 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
   ], { stdio: "ignore" });
   const cert = await readFile(certPath, "utf8");
   const key = await readFile(keyPath);
+  const issuerKeyPath = join(dir, "issuer.key");
+  const issuerCertPath = join(dir, "issuer.pem");
+  const issuerCsrPath = join(dir, "issuer.csr");
+  const issuerExtensions = join(dir, "issuer.ext");
+  await writeFile(issuerExtensions, "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n");
+  execFileSync("openssl", ["req", "-new", "-nodes", "-newkey", "ed25519", "-subj", "/CN=MDS Fixture Issuer",
+    "-keyout", issuerKeyPath, "-out", issuerCsrPath], { stdio: "ignore" });
+  execFileSync("openssl", ["x509", "-req", "-in", issuerCsrPath, "-CA", certPath, "-CAkey", keyPath,
+    "-days", "30", "-set_serial", "100", "-extfile", issuerExtensions, "-out", issuerCertPath], { stdio: "ignore" });
   const identityTokenFile = join(dir, "fixture-token");
   await writeFile(identityTokenFile, "fixture-identity-token");
   const trusted = getCACertificates("default");
@@ -62,7 +71,7 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
   let slowLicense = false;
   let features = ["design-service-api", "moodboards", "public-content"];
   const objects = new Map<string, { bytes: Buffer; type: string }>();
-  const dependency = createHttpsServer({ key, cert }, async (req, res) => {
+  const dependency = createHttpsServer({ key, cert, ca: cert, requestCert: true, rejectUnauthorized: false }, async (req, res) => {
     const respond = (status: number, data: unknown) =>
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
     if (req.url === "/api/auth/me") {
@@ -95,11 +104,16 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks).toString());
-    if (req.url === "/membership") {
+    if (req.url === "/membership" || req.url === "/api/identity/v1/membership") {
       assert.equal(req.headers.authorization, "Bearer fixture-identity-token");
+      if (req.url.startsWith("/api/identity")) {
+        assert.equal((req.socket as import("node:tls").TLSSocket).authorized, true);
+        assert.match(String(req.headers["x-cp-request-time"]), /^\d{10}$/);
+        assert.match(String(req.headers["x-cp-request-nonce"]), /^[A-Za-z0-9_-]{24}$/);
+      }
       if (providerOffline) return respond(503, {});
-      if (!memberActive || input.tenantId !== tenant.id || input.userId !== memberId) return respond(404, {});
-      return respond(200, { tenantId: tenant.id, userId: memberId, role: "user", active: true });
+      if (!memberActive || input.tenantId !== tenant.id || input.userId !== memberId) return respond(404, { error: { code: "MEMBERSHIP_UNAVAILABLE" } });
+      return respond(200, { tenantId: tenant.id, userId: memberId, role: "user", active: true, policyVersion: 1 });
     }
     if (req.url !== "/api/v1/licenses/validate") return respond(404, {});
     assert.equal(req.headers.authorization, "Bearer synthetic-license-key");
@@ -120,12 +134,27 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
     const cache = new URL(testValkey);
     assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(cache.hostname), "Use an isolated local Valkey");
   }
+  const vaultKeyFile = join(dir, "compute-vault-key");
+  const computeFixture = process.env.MDS_TEST_HARNESS === "1" && await (await import("./harness-compute-fixture.js")).harnessComputeFixture({
+    dir, key, cert, issuerKey: issuerKeyPath, issuerCert: issuerCertPath,
+  });
+  if (computeFixture) {
+    t.after(() => close(computeFixture.server));
+    await writeFile(vaultKeyFile, randomBytes(32).toString("hex"), { mode: 0o600 });
+  }
   Object.assign(process.env, {
+    ...(computeFixture ? { HARNESS_COMPUTE_URL: "https://127.0.0.1:5444", HARNESS_COMPUTE_AUDIENCE: computeFixture.audience,
+      HARNESS_COMPUTE_CA_FILE: certPath, HARNESS_COMPUTE_BOOTSTRAP_CERT_FILE: certPath,
+      HARNESS_COMPUTE_BOOTSTRAP_KEY_FILE: keyPath, HARNESS_COMPUTE_VAULT_KEY_FILE: vaultKeyFile } : {}),
     ...(testValkey ? { VALKEY_URL: testValkey } : {}),
     DATABASE_URL: testUrl, NODE_ENV: "test", CARPENTERS_API_URL: fixture, LICENSE_SERVER_URL: fixture,
     LICENSE_SERVER_API_KEY: "synthetic-license-key", SERVICE_API_ENABLED: "true", SERVICE_API_AUDIENCE: audience,
     SERVICE_API_TLS_KEY_FILE: keyPath, SERVICE_API_TLS_CERT_FILE: certPath, SERVICE_API_CLIENT_CA_FILE: certPath,
-    SERVICE_IDENTITY_URL: fixture + "/membership", SERVICE_IDENTITY_TOKEN_FILE: identityTokenFile,
+    SERVICE_PAIRING_BOOTSTRAP_SHA256: createHash("sha256").update(new X509Certificate(cert).raw).digest("hex"),
+    SERVICE_PAIRING_ISSUER_CERT_FILE: issuerCertPath, SERVICE_PAIRING_ISSUER_KEY_FILE: issuerKeyPath,
+    ...(computeFixture ? { SERVICE_IDENTITY_URL: fixture + "/api/identity/v1/membership", SERVICE_IDENTITY_TLS_CA_FILE: certPath,
+      SERVICE_IDENTITY_TLS_CERT_FILE: certPath, SERVICE_IDENTITY_TLS_KEY_FILE: keyPath } : { SERVICE_IDENTITY_URL: fixture + "/membership" }),
+    SERVICE_IDENTITY_TOKEN_FILE: identityTokenFile,
     CORS_ORIGIN: "https://suite.example.test", S3_ENDPOINT: fixture, S3_PUBLIC_ENDPOINT: fixture, S3_BUCKET: "fixture-bucket",
     S3_ACCESS_KEY_ID: "synthetic", S3_SECRET_ACCESS_KEY: "synthetic", S3_FORCE_PATH_STYLE: "true",
   });
@@ -142,7 +171,11 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
       where: { tenantId: { in: companyIds } }, select: { id: true },
     })).map(({ id }) => id) } } });
     await prisma.serviceAccount.deleteMany({ where: { tenantId: { in: companyIds } } });
+    await prisma.servicePairing.deleteMany({ where: { tenantId: { in: companyIds } } });
+    await prisma.integrationDraft.deleteMany({ where: { tenantId: { in: companyIds } } });
     await prisma.integrationAudit.deleteMany({ where: { tenantId: { in: companyIds } } });
+    await prisma.computeJob.deleteMany({ where: { tenantId: { in: companyIds } } });
+    await prisma.computePairing.deleteMany({ where: { tenantId: { in: companyIds } } });
     await prisma.integrationSetting.deleteMany({ where: { tenantId: { in: companyIds } } });
     await prisma.$disconnect();
   });
@@ -164,11 +197,11 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
     });
   const manage = (path: string, method = "GET", data?: unknown, session = "admin") =>
     browser("/settings/integrations" + path, method, data, session);
-  const service = (path: string, secret: string, data?: string, delegation?: string, clientCert = true, extra?: Record<string, string>) =>
+  const service = (path: string, secret: string, data?: string, delegation?: string, clientCert = true, extra?: Record<string, string>, identity = { key, cert }) =>
     new Promise<{ status: number; body: Record<string, unknown>; headers: Record<string, unknown> }>((resolve, reject) => {
       const req = httpsRequest(serviceOrigin + "/api/service/v1" + path, {
-        ca: cert, ...(clientCert ? { key, cert } : {}), method: data === undefined ? "GET" : "POST", agent: false,
-        headers: { authorization: `Bearer ${secret}`, ...(data !== undefined ? { "content-type": "application/json" } : {}),
+        ca: cert, ...(clientCert ? identity : {}), method: data === undefined ? "GET" : "POST", agent: false,
+        headers: { ...(secret ? { authorization: `Bearer ${secret}` } : {}), ...(data !== undefined ? { "content-type": "application/json" } : {}),
           ...(delegation ? { "x-mds-delegation": delegation } : {}), ...extra },
       }, async (res) => {
         const parts = [];
@@ -194,7 +227,7 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
   const issue = (id: string, scopes: string[], rateLimit = 120) => expectJson(
     manage(`/accounts/${id}/tokens`, "POST", { label: "Fixture token", days: 1, scopes, rateLimit }), 201);
   const config = await expectJson(manage("/configuration"), 200);
-  assert.deepEqual(config.provider, { status: "UNAVAILABLE", capabilities: [] });
+  assert.deepEqual(config.provider, { status: computeFixture ? "UNPAIRED" : "UNAVAILABLE", capabilities: [] });
   assert.equal(config.settings.pauseNewJobs, true);
   await expectStatus(manage("/configuration", "PUT", { ...config.settings, aiEnabled: true }), 404);
   await expectJson(manage("/configuration", "PUT", { ...config.settings, maxBatchImages: 247 }), 200);
@@ -465,6 +498,158 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
     assert.equal(restored.rightsConfirmedAt, null);
     assert.equal((await expectJson(restore(), 201)).skippedDuplicates, 1);
   }
+
+  await expectStatus(browser(`/settings/asset-projects/${projectA.id}/grants/${memberId}`, "PUT", { access: "view" }), 204);
+  await t.test("pairing pins the issued certificate, rotates and revokes", async () => {
+    const { proofBytes, pairingChallenge } = await import("../src/integrations/pairing-contract.js");
+    const { normalizeKey } = await import("../src/integrations/credentials.js");
+    const bootstrap = { key, cert };
+    async function begin(previous = "", identity = bootstrap) {
+      const code = randomBytes(32).toString("base64url");
+      const filename = join(dir, randomUUID());
+      const csr = execFileSync("openssl", ["req", "-new", "-nodes", "-newkey", "ed25519", "-subj", "/CN=Fixture",
+        "-keyout", filename], { stdio: ["ignore", "pipe", "ignore"] }).toString();
+      const keypair = generateKeyPairSync("ed25519");
+      const delegationKey = keypair.publicKey.export({ type: "spki", format: "pem" }).toString();
+      const input = { version: 1 as const, tenantId: tenant.id, peer: "fixture-peer", audience,
+        purpose: "design-service-api" as const, codeHash: hash(code), csr,
+        scopes: [capabilities, "library.read.metadata"], projectIds: [projectA.id], delegationKey };
+      const start = await service("/pairing/begin", previous, JSON.stringify(input), undefined, true, undefined, identity);
+      assert.equal(start.status, 200, JSON.stringify(start.body));
+      const challenge = pairingChallenge.parse(start.body);
+      assert.deepEqual((await service("/pairing/begin", previous, JSON.stringify(input), undefined, true, undefined, identity)).body, start.body);
+      const tlsKey = await readFile(filename, "utf8");
+      const transcript = proofBytes(input, challenge);
+      const body = { version: 1, code, exchangeId: challenge.exchangeId,
+        proof: sign(null, transcript, tlsKey).toString("base64url"),
+        delegationProof: sign(null, transcript, keypair.privateKey).toString("base64url") };
+      return { challenge, tlsKey, keypair, delegationKey,
+        exchange: (changed = {}) => service("/pairing/exchange", previous, JSON.stringify({ ...body, ...changed }), undefined, true, undefined, identity) };
+    }
+    const oldAccount = await createAccount("DELEGATED", [capabilities, "library.read.metadata"]);
+    const oldKey = generateKeyPairSync("ed25519");
+    await expectJson(manage(`/accounts/${oldAccount.id}`, "PATCH", { grantVersion: oldAccount.grantVersion,
+      trust: { issuer: "fixture-peer", publicKey: oldKey.publicKey.export({ type: "spki", format: "pem" }) } }), 200);
+    const subject = "fixture-subject";
+    await expectJson(manage(`/accounts/${oldAccount.id}/bindings`, "POST", { subject, userId: memberId, confirmed: true }), 201);
+    const oldToken = await issue(oldAccount.id, [capabilities]);
+    await activate(await expectJson(manage(`/accounts/${oldAccount.id}`), 200));
+    const initial = await begin();
+    assert.equal((await initial.exchange({ code: randomBytes(32).toString("base64url") })).status, 403);
+    assert.equal((await initial.exchange()).body.status, "PENDING");
+    const path = `/pairings/${initial.challenge.pairingId}`;
+    const approval = { confirmed: true, fingerprint: initial.challenge.fingerprint, subject, userId: memberId, existingAccountId: oldAccount.id };
+    await expectStatus(manage(`${path}/approve`, "POST", approval, "other"), 404);
+    await expectStatus(manage(`${path}/approve`, "POST", approval), 204);
+    const first = await initial.exchange();
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.body.serviceId, oldAccount.id);
+    assert.ok((await prisma.apiToken.findUniqueOrThrow({ where: { id: oldToken.token.id } })).revokedAt);
+    assert.equal((await initial.exchange()).status, 409);
+    const firstIdentity = { key: initial.tlsKey, cert: first.body.certificate as string };
+    const firstToken = first.body.token as string;
+    assert.equal((await service("/capabilities", firstToken)).status, 401);
+    const outsiderKey = join(dir, "outsider-key.pem");
+    const outsiderCert = execFileSync("openssl", ["req", "-x509", "-nodes", "-newkey", "ed25519", "-days", "1",
+      "-subj", "/CN=MDS Fixture Outsider", "-keyout", outsiderKey], { stdio: ["ignore", "pipe", "ignore"] }).toString();
+    await assert.rejects(service("/capabilities", firstToken, undefined, undefined, true, undefined,
+      { key: await readFile(outsiderKey, "utf8"), cert: outsiderCert }));
+    function library(enrollment: typeof initial, grant: Record<string, unknown>, identity: typeof firstIdentity, projectId: string) {
+      const body = JSON.stringify({ projectId });
+      const current = Math.floor(Date.now() / 1000);
+      const payload = (data: unknown) => Buffer.from(JSON.stringify(data)).toString("base64url");
+      const claims = { iss: "fixture-peer", aud: audience, sub: "fixture-subject", tenant: tenant.id,
+        service: grant.serviceId, token: grant.tokenId, run: randomUUID(), step: randomUUID(),
+        serviceGrantVersion: grant.serviceGrantVersion, tokenGrantVersion: grant.tokenGrantVersion, policyVersion: 1,
+        operation: "library.read.metadata", bodyHash: hash(body), iat: current, nbf: current, exp: current + 30,
+        jti: randomBytes(16).toString("base64url") };
+      const prefix = `${payload({ alg: "EdDSA", typ: "mds-delegation+jwt", kid: normalizeKey(enrollment.delegationKey)!.keyId })}.${payload(claims)}`;
+      const proof = `${prefix}.${sign(null, Buffer.from(prefix), enrollment.keypair.privateKey).toString("base64url")}`;
+      return service("/library/images", grant.token as string, body, proof, true, undefined, identity);
+    }
+    await close(svc);
+    svc = createHttpsServer(options, createServiceApp());
+    serviceOrigin = `https://${await listen(svc)}`;
+    assert.equal((await library(initial, first.body, firstIdentity, projectA.id)).status, 200);
+    assert.equal((await library(initial, first.body, firstIdentity, projectB.id)).status, 403);
+    const next = await begin(firstToken, firstIdentity);
+    const updated = await next.exchange();
+    assert.equal(updated.status, 200, JSON.stringify(updated.body));
+    assert.equal(updated.body.generation, 2);
+    const nextIdentity = { key: next.tlsKey, cert: updated.body.certificate as string };
+    assert.equal((await library(next, updated.body, nextIdentity, projectA.id)).status, 200);
+    assert.equal((await library(initial, first.body, firstIdentity, projectA.id)).status, 200);
+    assert.equal((await library(initial, first.body, nextIdentity, projectA.id)).status, 401);
+    await expectStatus(manage(`${path}/revoke`, "POST", {}), 204);
+    assert.equal((await library(next, updated.body, nextIdentity, projectA.id)).status, 401);
+    assert.equal(JSON.stringify(await expectJson(manage("/pairings"), 200)).includes(firstToken), false);
+  });
+
+  if (computeFixture) await t.test("compute pairing validates asset grants and reconciles a lost submit response", async () => {
+    const { maintainComputeJobs } = await import("../src/integrations/compute-jobs.js");
+    await prisma.image.update({ where: { id: processed.id }, data: { projectId: projectA.id, assetScope: "PROJECT",
+      dataClass: "INTERNAL", analysisAllowed: true, rightsConfirmedAt: new Date(), rightsConfirmedBy: adminId,
+      policyRevision: 2 } });
+    const request = { projectId: projectA.id, actorId: memberId, scopes: ["design-library-tagging"], confirmed: true };
+    await expectStatus(manage("/compute/approve", "POST", { ...request, projectId: projectB.id }), 403);
+    const pending = await expectJson(manage("/compute/approve", "POST", request), 202);
+    assert.equal(pending.status, "PENDING");
+    assert.equal((await expectJson(manage("/compute/check", "POST", {}), 200)).status, "PENDING");
+    computeFixture.state.allow = true;
+    const paired = await expectJson(manage("/compute/check", "POST", {}), 200);
+    assert.equal(paired.status, "READY");
+    assert.ok(paired.fingerprint);
+    assert.equal("certificate" in paired || "token" in paired || "key" in paired, false);
+    const sealed = await prisma.computePairing.findUniqueOrThrow({ where: { tenantId: tenant.id } });
+    assert.ok(sealed.envelope && !sealed.envelope.includes("PRIVATE KEY"));
+    await expectJson(manage("/configuration", "PUT", { ...config.settings, aiEnabled: true, pauseNewJobs: false }), 200);
+    const runId = randomUUID();
+    const input = { runId, projectId: projectA.id, imageId: processed.id, contentHash: processed.contentHash,
+      assetRevision: 2, operation: "design-library-tagging" };
+    const queue = (body: object, actor = "member") => browser("/compute/library/jobs", "POST", body, actor);
+    await expectStatus(queue({ ...input, assetRevision: 1 }), 404);
+    await expectStatus(queue({ ...input, contentHash: "0".repeat(64) }), 404);
+    await expectStatus(queue(input, "other"), 404);
+    await expectJson(queue(input), 202);
+    await expectJson(queue(input), 202);
+    computeFixture.state.providerAvailable = false;
+    await maintainComputeJobs();
+    assert.equal(computeFixture.state.submits, 0);
+    computeFixture.state.providerAvailable = true;
+    computeFixture.state.failSubmitResponse = true;
+    await maintainComputeJobs();
+    await maintainComputeJobs();
+    await prisma.computePairing.update({ where: { tenantId: tenant.id }, data: { expiresAt: new Date(Date.now() + 60_000) } });
+    assert.equal((await expectJson(manage("/compute/check", "POST", {}), 200)).generation, 2);
+    await maintainComputeJobs();
+    await maintainComputeJobs();
+    assert.equal(computeFixture.state.submits, 1);
+    assert.equal(computeFixture.state.cleaned, 1);
+    const result = await expectJson(browser(`/compute/library/jobs/${runId}`, "GET", undefined, "member"), 200);
+    assert.equal(result.status, "SUCCEEDED");
+    assert.equal(result.result.observations[0].label, "Blau");
+    assert.equal(result.provenance.harnessJobId, computeFixture.harnessJob);
+    assert.equal(result.provenance.contentHash, input.contentHash);
+    const cancelledRun = randomUUID();
+    await expectJson(queue({ ...input, runId: cancelledRun }), 202);
+    await expectStatus(browser(`/compute/library/jobs/${cancelledRun}/cancel`, "POST", {}, "member"), 204);
+    await maintainComputeJobs();
+    assert.equal((await expectJson(browser(`/compute/library/jobs/${cancelledRun}`, "GET", undefined, "member"), 200)).status, "CANCELLED");
+    assert.equal(computeFixture.state.cleaned, 2);
+    const expiredRun = randomUUID();
+    await expectJson(queue({ ...input, runId: expiredRun }), 202);
+    await prisma.computeJob.update({ where: { id: expiredRun }, data: { expiresAt: new Date(0) } });
+    await maintainComputeJobs();
+    assert.equal((await expectJson(browser(`/compute/library/jobs/${expiredRun}`, "GET", undefined, "member"), 200)).status, "EXPIRED");
+    assert.equal(computeFixture.state.submits, 1);
+    memberActive = false;
+    await expectStatus(browser(`/compute/library/jobs/${runId}`, "GET", undefined, "member"), 404);
+    memberActive = true;
+    await expectStatus(manage("/compute/revoke", "POST", { id: paired.id }), 204);
+    await expectJson(manage("/compute/check", "POST", {}), 200);
+    assert.equal(computeFixture.state.revoked, true);
+    await expectStatus(browser(`/compute/library/jobs/${runId}`, "GET", undefined, "member"), 404);
+  });
 
   const audit = await expectJson(manage(`/audit?accountId=${account.id}`), 200);
   assert.ok(audit.data.some(({ operation, actorId }: { operation: string; actorId: string }) => operation === cancelRun && actorId === memberId));

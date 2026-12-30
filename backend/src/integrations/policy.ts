@@ -4,6 +4,7 @@ import { getSuiteLicense } from "../auth/licensing.js";
 import type { SuiteLicense, TenantRole } from "../auth/types.js";
 import { env } from "../config/env.js";
 import type { ApiToken, ServiceAccount } from "../generated/prisma/client.js";
+import { pairedIdentityTransport, requestCarpentersMembership } from "./carpenters-membership.js";
 import { INTEGRATION_FEATURE, operations, POLICY_VERSION, ServiceError, uuid, type Operation } from "./contracts.js";
 
 export const identityAvailable = Boolean(env.SERVICE_IDENTITY_URL && env.SERVICE_IDENTITY_TOKEN_FILE);
@@ -35,6 +36,11 @@ export function effectiveOperations(account: ServiceGrant, token: TokenGrant, li
     account.scopes.includes(operation.id) && token.scopes.includes(operation.id));
 }
 
+export function pairingOperations(available: Operation[], pairing: { projectIds: string[] } | null, role?: TenantRole) {
+  return available.filter((entry) => entry.id.startsWith("integration.") || (pairing &&
+    (entry.id === "library.read.metadata" || (pairing.projectIds.length > 0 && (role === "manager" || role === "admin")))));
+}
+
 export async function freshServiceLicense(account: ServiceAccount, signal: AbortSignal) {
   try {
     return await getSuiteLicense({ id: account.tenantId, name: account.tenantName, slug: account.tenantSlug }, true, signal);
@@ -49,6 +55,7 @@ const identitySchema = z.object({
   userId: uuid,
   role: z.enum(["admin", "manager", "user"]),
   active: z.literal(true),
+  policyVersion: z.literal(1).optional(),
 });
 
 export async function resolveMembership(tenantId: string, userId: string, signal?: AbortSignal) {
@@ -58,6 +65,14 @@ export async function resolveMembership(tenantId: string, userId: string, signal
   try {
     const credential = (await readFile(env.SERVICE_IDENTITY_TOKEN_FILE!, { encoding: "utf8", signal: dependencySignal })).trim();
     if (!credential) throw new Error("Missing identity credential");
+    if (pairedIdentityTransport) {
+      const result = await requestCarpentersMembership(tenantId, userId, credential, dependencySignal);
+      if (result.status === 404 && (result.body as { error?: { code?: string } } | null)?.error?.code === "MEMBERSHIP_UNAVAILABLE") return null;
+      if (result.status !== 200) throw new Error("Identity service unavailable");
+      const parsed = identitySchema.safeParse(result.body);
+      if (!parsed.success || parsed.data.policyVersion !== 1 || parsed.data.tenantId !== tenantId || parsed.data.userId !== userId) return null;
+      return parsed.data;
+    }
     const result = await fetch(env.SERVICE_IDENTITY_URL!, {
       method: "POST", redirect: "error", signal: dependencySignal,
       headers: { authorization: `Bearer ${credential}`, "content-type": "application/json", accept: "application/json" },

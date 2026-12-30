@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto";
 import express, { type Request, type Response } from "express";
 import { TLSSocket } from "node:tls";
+import { assetAccess, projectAccess } from "../assets/access.js";
 import { env } from "../config/env.js";
 import { prisma } from "../db/prisma.js";
 import type { ServiceBinding } from "../generated/prisma/client.js";
 import {
-  AUDIT_DAYS, BODY_LIMIT, DEADLINE_MS, RESPONSE_LIMIT, TENANT_RATE, emptyBody, errors, operations,
+  AUDIT_DAYS, BODY_LIMIT, DEADLINE_MS, RESPONSE_LIMIT, TENANT_RATE, errors, inputSchemas, operations,
   outputs, POLICY_VERSION, SCHEMA_VERSION, ServiceError,
 } from "./contracts.js";
-import { matchesCredential, parseCredential, verifyDelegation } from "./credentials.js";
-import { effectiveOperations, freshServiceLicense, identityAvailable, resolveMembership, validCredential } from "./policy.js";
+import { digest, matchesCredential, normalizeKey, parseCredential, verifyDelegation } from "./credentials.js";
+import { effectiveOperations, freshServiceLicense, identityAvailable, pairingOperations, resolveMembership, validCredential } from "./policy.js";
 import { audit, consumeLimits, lockAccount } from "./store.js";
+
+import { dispatchPairing, pairedAccess, pairingPath, peerFingerprint } from "./pairing.js";
 
 export const servicePath = "/api/service/v1";
 const json = express.raw({ type: "application/json", limit: BODY_LIMIT, inflate: false });
@@ -44,23 +47,26 @@ function rawInput(req: Request, res: Response) {
   });
 }
 
-function validateInput(bytes: Buffer, method: string) {
-  if (method === "GET") return;
+function decodeInput(bytes: Buffer, operation: typeof operations[number]) {
+  if (operation.method === "GET") return {};
   try {
-    emptyBody.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
-  } catch {
-    throw new ServiceError("INVALID_REQUEST");
-  }
+    const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (inputSchemas[operation.id].safeParse(body).success) return body;
+  } catch { /* Invalid JSON and schema violations use the same response. */ }
+  throw new ServiceError("INVALID_REQUEST");
 }
 
 async function dispatch(req: Request, res: Response, requestId: string, signal: AbortSignal) {
   if (!env.SERVICE_API_ENABLED) throw new ServiceError("NOT_AVAILABLE");
   if (!(req.socket instanceof TLSSocket) || !req.socket.authorized) throw new ServiceError("FORBIDDEN");
-  if (req.get("origin") || req.get("cookie")) throw new ServiceError("FORBIDDEN");
+  if (req.get("origin") || req.get("cookie") || req.get("sec-fetch-site")) throw new ServiceError("FORBIDDEN");
+
+  if (req.originalUrl.includes("?") || (req.headersDistinct.authorization?.length ?? 0) > 1 ||
+    (req.headersDistinct["x-mds-delegation"]?.length ?? 0) > 1) throw new ServiceError("INVALID_REQUEST");
+  if (req.path.startsWith(`${pairingPath}/`)) return dispatchPairing(req, res, requestId, signal, rawInput);
 
   const operation = operations.find(({ method, path }) => req.method === method && req.path === servicePath + path);
   if (!operation) throw new ServiceError("NOT_AVAILABLE");
-  if (req.originalUrl.includes("?")) throw new ServiceError("INVALID_REQUEST");
 
   const credential = parseCredential(req.get("authorization"));
   const token = await prisma.apiToken.findUnique({
@@ -71,6 +77,8 @@ async function dispatch(req: Request, res: Response, requestId: string, signal: 
   signal.throwIfAborted();
 
   const account = token.account;
+  const peer = peerFingerprint(req);
+  const paired = await pairedAccess(prisma, account, token, peer);
   const tenantId = account.tenantId;
   const retry = await consumeLimits(prisma, [
     { key: `tenant:${tenantId}`, limit: TENANT_RATE },
@@ -87,14 +95,15 @@ async function dispatch(req: Request, res: Response, requestId: string, signal: 
   let runId: string | undefined;
   try {
     const bytes = await rawInput(req, res);
-    validateInput(bytes, operation.method);
+    const input = decodeInput(bytes, operation);
     signal.throwIfAborted();
     const proof = req.get("x-mds-delegation");
     let grant: ReturnType<typeof verifyDelegation> = null;
     let role: "admin" | "manager" | "user" | undefined;
     if (account.mode === "DELEGATED") {
       if (!identityAvailable) throw new ServiceError("NOT_AVAILABLE");
-      grant = verifyDelegation(proof, account, token, operation.id, bytes);
+      const key = paired?.credential.delegation && normalizeKey(paired.credential.delegation);
+      grant = verifyDelegation(proof, key ? { ...account, ...key } : account, token, operation.id, bytes);
       if (!grant) throw new ServiceError("FORBIDDEN");
       binding = await prisma.serviceBinding.findUnique({
         where: { tenantId_accountId_issuer_subject: { tenantId, accountId: account.id, issuer: grant.iss, subject: grant.sub } },
@@ -109,7 +118,7 @@ async function dispatch(req: Request, res: Response, requestId: string, signal: 
       throw new ServiceError("FORBIDDEN");
     }
     const license = await freshServiceLicense(account, signal);
-    const effective = effectiveOperations(account, token, license, tenantId, role);
+    const effective = pairingOperations(effectiveOperations(account, token, license, tenantId, role), paired?.pairing ?? null, role);
     if (!effective.some(({ id }) => id === operation.id)) throw new ServiceError("FORBIDDEN");
     signal.throwIfAborted();
 
@@ -123,6 +132,8 @@ async function dispatch(req: Request, res: Response, requestId: string, signal: 
         throw new ServiceError("UNAUTHENTICATED");
       }
       signal.throwIfAborted();
+      const currentPair = await pairedAccess(tx, currentToken.account, currentToken, peer);
+      if (Boolean(currentPair) !== Boolean(paired)) throw new ServiceError("UNAUTHENTICATED");
       const now = new Date();
       if (grant && binding) {
         if (grant.exp * 1_000 <= now.getTime()) throw new ServiceError("FORBIDDEN");
@@ -148,6 +159,7 @@ async function dispatch(req: Request, res: Response, requestId: string, signal: 
             where: { tenantId_accountId_bindingId_runId: runKey }, create: { ...runKey, expiresAt },
             update: cancelled && cancelled.expiresAt > now ? {} : { expiresAt },
           });
+          await tx.integrationDraft.deleteMany({ where: runKey });
         }
       }
 
@@ -159,7 +171,48 @@ async function dispatch(req: Request, res: Response, requestId: string, signal: 
       await audit(tx, { tenantId, accountId: account.id, tokenId: token.id, requestId, actorId, runId, operation: operation.id });
       signal.throwIfAborted();
 
+      const auth = { user: { id: actorId ?? "", role: role ?? "public" as const,
+        tenant: { id: tenantId, name: account.tenantName, slug: account.tenantSlug },
+        provider: "carpenters" as const, email: "", login: "" }, license };
       switch (operation.id) {
+        case "tags.draft":
+        case "import.draft": {
+          if (!actorId || !runId || !currentPair || !binding) throw new ServiceError("FORBIDDEN");
+          const parsed = inputSchemas[operation.id].parse(input);
+          const { projectId } = parsed;
+          if (!currentPair.pairing.projectIds.includes(projectId) || !await tx.assetProject.findFirst({
+            where: { ...projectAccess(auth, true), id: projectId }, select: { id: true },
+          })) throw new ServiceError("FORBIDDEN");
+          if ("tagIds" in parsed) {
+            if (!await tx.image.findFirst({ where: { AND: [assetAccess(auth, "manage"), { id: parsed.imageId,
+              projectId, ownerTenantId: tenantId, assetScope: "PROJECT", status: "READY",
+              policyRevision: parsed.assetRevision, contentHash: parsed.contentHash }] },
+              select: { id: true } }) || await tx.tag.count({ where: { id: { in: parsed.tagIds } } }) !== parsed.tagIds.length) {
+              throw new ServiceError("FORBIDDEN");
+            }
+          } else if (parsed.items.some((item) => item.byteSize > env.MAX_UPLOAD_BYTES)) throw new ServiceError("BODY_TOO_LARGE");
+          const key = { tenantId, accountId: account.id, bindingId: binding.id, runId, operation: operation.id };
+          const inputHash = digest(bytes);
+          const draft = await tx.integrationDraft.upsert({ where: { tenantId_accountId_bindingId_runId_operation: key },
+            create: { ...key, projectId, actorId, inputHash, input: parsed, expiresAt: new Date(now.getTime() + 7 * day) }, update: {} });
+          if (draft.inputHash !== inputHash) throw new ServiceError("REPLAY");
+          return outputs[operation.id].parse({ id: draft.id, status: "DRAFT" });
+        }
+        case "library.read.metadata": {
+          if (!actorId || !role || !currentPair) throw new ServiceError("FORBIDDEN");
+          const { projectId, imageId, after } = inputSchemas[operation.id].parse(input);
+          if (projectId && (!currentPair.pairing.projectIds.includes(projectId) || !await tx.assetProject.findFirst({
+            where: { ...projectAccess(auth), id: projectId }, select: { id: true },
+          }))) throw new ServiceError("FORBIDDEN");
+          const rows = await tx.image.findMany({ where: { AND: [assetAccess(auth, "view"), { ownerTenantId: tenantId,
+            projectId: projectId ?? null, status: "READY",
+            assetScope: projectId ? "PROJECT" : { in: ["TENANT", "SHARED"] },
+            dataClass: { in: projectId ? ["PUBLIC", "INTERNAL"] : ["PUBLIC", "INTERNAL", "UNKNOWN"] },
+            id: { ...(imageId ? { equals: imageId } : {}), ...(after ? { gt: after } : {}) },
+          }] }, orderBy: { id: "asc" }, take: 21, select: { id: true, title: true, projectId: true, policyRevision: true } });
+          const images = rows.slice(0, 20);
+          return outputs[operation.id].parse({ images, nextCursor: rows.length > 20 ? images.at(-1)!.id : null });
+        }
         case "integration.capabilities":
           return outputs[operation.id].parse({ version: SCHEMA_VERSION, policyVersion: POLICY_VERSION,
             mode: account.mode, capabilities: effective.map(({ id, method, path }) =>

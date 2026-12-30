@@ -2,12 +2,13 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { request } from '@/lib/api'
+import { HarnessPairing } from './HarnessPairing'
 
 type Page<T> = { data: T[]; nextCursor: string | null }
 type Mode = 'MACHINE' | 'DELEGATED'
 type Account = {
   id: string; name: string; purpose: string; mode: Mode; active: boolean; grantVersion: number;
-  rateLimit: number; scopes: string[]; issuer: string | null; keyId: string | null
+  rateLimit: number; scopes: string[]; issuer: string | null; keyId: string | null; pairings?: { id: string }[]
 }
 type Token = {
   id: string; label: string; prefix: string; scopes: string[]; rateLimit: number; grantVersion: number;
@@ -24,7 +25,7 @@ type Config = {
   available: boolean; identityAvailable: boolean; audience: string | null; tenantRateLimit: number;
   auditDays: number; uploadMaxBytes: number; operations: { id: string; modes: Mode[] }[];
   profiles: { id: string; name: string; scopes: string[]; planned: string[] }[];
-  settings: JobSettings; provider: { status: 'UNAVAILABLE'; capabilities: string[] }
+  settings: JobSettings; provider: { status: string; capabilities: string[] }
 }
 
 const root = '/settings/integrations'
@@ -103,6 +104,7 @@ export function IntegrationSettings() {
       {config && <Tabs defaultValue="accounts" onValueChange={() => setIssued(null)}>
         <TabsList className="mb-4 max-w-full overflow-x-auto">
           <TabsTrigger value="accounts">Zugänge</TabsTrigger>
+          <TabsTrigger value="pairing">Harness-Paarung</TabsTrigger>
           <TabsTrigger value="provider">KI & Limits</TabsTrigger>
           <TabsTrigger value="audit">Audit</TabsTrigger>
         </TabsList>
@@ -150,6 +152,7 @@ export function IntegrationSettings() {
           {account && <AccountSettings key={account.id} account={account} config={config} busy={busy} perform={perform}
             onAccount={onAccount} onSecret={(value) => { setCopied(false); setIssued({ secret: value.secret, prefix: value.token.prefix }); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />}
         </TabsContent>
+        <TabsContent value="pairing"><HarnessPairing onChange={load} /></TabsContent>
         <TabsContent value="provider"><Limits config={config} busy={busy} perform={perform}
           onSaved={(settings) => setConfig({ ...config, settings })} /></TabsContent>
         <TabsContent value="audit"><AuditLog days={config.auditDays} /></TabsContent>
@@ -228,8 +231,9 @@ function AccountSettings({ account, config, busy, perform, onAccount, onSecret }
     {account.mode === 'DELEGATED' && <section className={panel}>
       <h3 className="font-semibold">Delegationen</h3>
       {!config.identityAvailable && <p className="text-sm text-muted-foreground">Der CP-Identitätsdienst ist nicht konfiguriert.</p>}
-      {account.keyId && <p className="break-all text-xs text-muted-foreground">Schlüssel-ID {account.keyId}</p>}
-      <form className="space-y-3" onSubmit={(event) => {
+      {account.pairings?.length ? <p className="text-sm text-muted-foreground">Zertifikate und Delegationsschlüssel werden über die Harness-Paarung verwaltet.</p> :
+        account.keyId && <p className="break-all text-xs text-muted-foreground">Schlüssel-ID {account.keyId}</p>}
+      {!account.pairings?.length && <form className="space-y-3" onSubmit={(event) => {
         event.preventDefault()
         const form = event.currentTarget
         const data = new FormData(form)
@@ -238,7 +242,7 @@ function AccountSettings({ account, config, busy, perform, onAccount, onSecret }
         <label className="block">Aussteller<input name="issuer" defaultValue={account.issuer ?? ''} required className="field" /></label>
         <label className="block">Öffentlicher Ed25519-Schlüssel<textarea name="key" className="field min-h-24 font-mono" maxLength={240} required /></label>
         <Button variant="outline" disabled={busy}>Vertrauensdaten speichern</Button>
-      </form>
+      </form>}
       <form className="space-y-3 border-t border-border pt-4" onSubmit={(event) => {
         event.preventDefault()
         const form = event.currentTarget
@@ -272,7 +276,7 @@ function AccountSettings({ account, config, busy, perform, onAccount, onSecret }
     </section>}
     <section className={panel}>
       <h3 className="font-semibold">Tokens</h3>
-      <form className="space-y-3" onSubmit={(event) => {
+      {!account.pairings?.length && <form className="space-y-3" onSubmit={(event) => {
         event.preventDefault()
         const form = event.currentTarget
         const values = new FormData(form)
@@ -290,7 +294,7 @@ function AccountSettings({ account, config, busy, perform, onAccount, onSecret }
         </div>
         <ScopeFields options={account.scopes} value={tokenScopes} change={setTokenScopes} />
         <Button disabled={busy}>Token ausstellen</Button>
-      </form>
+      </form>}
       {account.mode === 'DELEGATED' && <label className="block">Identitätsbindung für Rechteprüfung
         <select className="field" value={bindingId} onChange={(e) => { setBindingId(e.target.value); setEffective(null) }}>
           <option value="">Bindung auswählen</option>{bindings.data.filter((binding) => !binding.revokedAt).map((binding) =>
@@ -314,7 +318,7 @@ function AccountSettings({ account, config, busy, perform, onAccount, onSecret }
           {effective.role && <>Rolle {effective.role} · </>}{effective.ids.length ? effective.ids.join(', ') : 'Keine wirksamen Operationen'}
         </p>}
         {!token.revokedAt && Date.parse(token.expiresAt) > now && <div className="flex flex-wrap items-end gap-3">
-          {!token.rotatedAt && <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+          {!account.pairings?.length && !token.rotatedAt && <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
             event.preventDefault()
             const values = new FormData(event.currentTarget)
             const overlapMinutes = Number(values.get('overlap'))
@@ -367,13 +371,17 @@ function Limits({ config, busy, perform, onSaved }: {
       setSaved(false)
       void perform(async () => {
         const settings = await save<JobSettings>('/configuration', 'PUT', {
-          aiEnabled: false, pauseNewJobs: true, maxBatchImages: Number(data.get('images')), maxActiveJobs: Number(data.get('jobs')),
+          aiEnabled: data.has('aiEnabled'), pauseNewJobs: data.has('pauseNewJobs'), maxBatchImages: Number(data.get('images')), maxActiveJobs: Number(data.get('jobs')),
         })
         onSaved(settings)
         setSaved(true)
       })
     }}>
-      <p className="text-sm text-muted-foreground">Diese Grenzwerte gelten ab Freigabe der Import- und Auftragsfunktionen.</p>
+      <div className="space-y-2 text-sm">
+        <label className="flex gap-2"><input name="aiEnabled" type="checkbox" defaultChecked={config.settings.aiEnabled}
+          disabled={config.provider.status !== 'READY'} />Lokale Compute-Aufträge zulassen</label>
+        <label className="flex gap-2"><input name="pauseNewJobs" type="checkbox" defaultChecked={config.settings.pauseNewJobs} />Neue Aufträge pausieren</label>
+      </div>
       <div className={formGrid}>
         <label>Bilder je Import<input name="images" className="field" type="number" min={1} max={500} defaultValue={config.settings.maxBatchImages} /></label>
         <label>Gleichzeitige Aufträge<input name="jobs" className="field" type="number" min={1} max={4} defaultValue={config.settings.maxActiveJobs} /></label>

@@ -5,12 +5,13 @@ import test from "node:test";
 import type { ApiToken, ServiceAccount } from "../src/generated/prisma/client.js";
 import { emptyBody, operations, POLICY_VERSION, reservedScopes, serviceScopeList } from "../src/integrations/contracts.js";
 import { createCredential, digest, matchesCredential, normalizeKey, parseCredential, verifyDelegation } from "../src/integrations/credentials.js";
+import { incomingPairingPaths } from "../src/integrations/pairing-contract.js";
 import { openapi } from "../src/integrations/openapi.js";
 
 test("published OpenAPI follows the runtime operations and schemas", async () => {
   const stored = JSON.parse(await readFile(new URL("../../docs/integration-api.openapi.json", import.meta.url), "utf8"));
   assert.deepEqual(stored, openapi);
-  assert.deepEqual(Object.keys(stored.paths), operations.map(({ path }) => path));
+  assert.deepEqual(Object.keys(stored.paths), [...operations.map(({ path }) => path), ...Object.keys(incomingPairingPaths)]);
   assert.equal(emptyBody.safeParse({ id: randomUUID() }).success, false);
   assert.equal(serviceScopeList.safeParse([operations[0].id, operations[0].id]).success, false);
   assert.equal(serviceScopeList.safeParse(["*"]).success, false);

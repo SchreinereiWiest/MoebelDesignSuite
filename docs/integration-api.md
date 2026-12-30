@@ -1,6 +1,6 @@
 # Design Suite Integrations-API
 
-Der private Dienstpfad `/api/service/v1` stellt Capability-Discovery, einen Verbindungstest und den Abbruch eines delegierten Laufs bereit. Der [OpenAPI-Vertrag](integration-api.openapi.json) versioniert Methoden, Scopes, Eingaben, Antworten und Fehler. Fachliche Bibliotheksoperationen und Freigabeentwürfe folgen in #12. Batch-Import, lokale Analyse, Tag-Review und Suchindex folgen in #13 bis #17. #18 enthält die Gesamtabnahme.
+Der private Dienstpfad `/api/service/v1` stellt Capability-Discovery, einen Verbindungstest, projektgebundene Bildmetadaten und Entwürfe sowie den Abbruch eines delegierten Laufs bereit. [Online-Pairing, Rotation und ausgehendes Compute](harness-pairing.md) ergänzen den Dienstvertrag. Der [OpenAPI-Vertrag](integration-api.openapi.json) versioniert Methoden, Scopes, Eingaben, Antworten und Fehler. Weiterführende Bibliotheksoperationen folgen in #12. Batch-Import, lokale Analyse, Tag-Review und Suchindex folgen in #13 bis #17. #18 enthält die Gesamtabnahme.
 
 ## Architektur und Fachgrenzen
 
@@ -14,7 +14,7 @@ Der private Dienstpfad `/api/service/v1` stellt Capability-Discovery, einen Verb
 | `lib/s3.ts`, `assets/storage.ts`, Sharp/BullMQ | Garage bleibt privat. Uploads sind an den vorgesehenen Schlüssel, Größe und MIME-Typ gebunden. Beim Abschluss wird das Original aus dem temporären Schlüssel übernommen. Der Worker validiert Größe, Dateiformat, Frames und Pixelzahl und erzeugt normalisierte WebP-Varianten. |
 | Prisma/PostgreSQL | Zusammengesetzte Mandantenschlüssel verankern Accounts, Tokens, Bindungen und Projekt-ACL. PostgreSQL speichert Nonces, Sperren, Quoten und Audit serverübergreifend. |
 
-Integration, Authentifizierung und Lizenz orientieren sich an [Carpenters](https://github.com/SchreinereiWiest/CarpentersProduction/issues/255). Die Suite verwendet ihre eigene Lizenz und identifiziert einen Maschinenzugang als Dienst. Bei Delegation bleibt CP Quelle für die User-ID, Mandantenzugehörigkeit und aktuelle Rolle. Die Integration benötigt einen vom Betreiber konfigurierten, CP-gestützten HTTPS-Identitätsresolver. Carpenters selbst bietet in diesem Stand noch keinen dafür freigegebenen S2S-Endpunkt. Ein Produktlizenzfehler in der CP-Browseranmeldung bleibt Teil der bestehenden Browser-Policy. Der Resolver muss aktive Mitgliedschaft und Rolle getrennt von CP-Produktfeatures prüfen.
+Integration, Authentifizierung und Lizenz orientieren sich an [Carpenters](https://github.com/SchreinereiWiest/CarpentersProduction/issues/255). Die Suite verwendet ihre eigene Lizenz und identifiziert einen Maschinenzugang als Dienst. Bei Delegation bleibt CP Quelle für die User-ID, Mandantenzugehörigkeit und aktuelle Rolle. Die Integration benötigt einen CP-gestützten HTTPS-Identitätsresolver. Für den privaten CP-Membership-Endpunkt ist eine gesondert berechtigte Suite-Identität mit mTLS vorgesehen. Ein Produktlizenzfehler in der CP-Browseranmeldung bleibt Teil der bestehenden Browser-Policy. Der Resolver muss aktive Mitgliedschaft und Rolle getrennt von CP-Produktfeatures prüfen.
 
 ## Betrieb und Zugang
 
@@ -77,14 +77,16 @@ Der Browser-Port gibt unter `/api/service` auch bei aktiviertem Dienstlistener `
 | `integration.capabilities` | Maschine, delegiert als aktives CP-Mitglied | Intern, wirksame Operationen des konkreten Zugangs |
 | `integration.connection.verify` | Maschine, delegiert als aktives CP-Mitglied | Intern, Verbindungszeitpunkt des konkreten Tokens |
 | `integration.run.cancel` | Delegiert als aktives CP-Mitglied | Intern, eigener signierter Run des Dienstes und der konkreten Bindung |
-| Library, Dateien, Import, Tags, Analyse, Embeddings und Moodboards | Reservierte Fachrechte | Lizenz, Rolle, Datenklasse und Objektfreigabe werden für jeden Fachadapter verbindlich festgelegt |
+| `library.read.metadata` | Registrierte Paarung, delegiert | Mandant und optional explizit freigegebenes Projekt mit aktueller ACL |
+| `tags.draft`, `import.draft` | Registrierte Paarung, delegiert als Projektverwalter mit Rolle Manager oder Admin | Zeitlich begrenzter Entwurf im ausdrücklich freigegebenen Projekt |
+| Dateien, Importübernahme, Analyse, Embeddings und Moodboards | Reservierte weitere Rechte | Lizenz, Rolle, Datenklasse und Objektfreigabe werden für den jeweiligen Fachadapter festgelegt |
 | Export, Teilen, Löschen und CP-Designübergabe | Reserviert | Eigene explizite Scopes erforderlich |
 
-Library Reader, Import Assistant und Library Manager sind Auswahlhilfen. Die derzeit zuteilbaren Rechte sind die obigen technischen Rechte. Grants sind die Schnittmenge aus Account, Token, Modus, aktiver Suite-Lizenz und gegebenenfalls frischer CP-Mitgliedschaft. Die Adminansicht prüft dieselbe Schnittmenge. Scope-Erweiterungen auf einem Konto erweitern vorhandene Tokens nicht. Entfernte Rechte werden aus bestehenden Tokens entfernt.
+Library Reader, Import Assistant und Library Manager sind Auswahlhilfen. Neue Dienstkonten erhalten nur die ausdrücklich ausgewählten Rechte. Fachrechte setzen zusätzlich eine registrierte Paarung voraus. Grants sind die Schnittmenge aus Account, Token, Modus, aktiver Suite-Lizenz und gegebenenfalls frischer CP-Mitgliedschaft. Die Adminansicht prüft dieselbe Schnittmenge. Scope-Erweiterungen auf einem Konto erweitern vorhandene Tokens nicht. Entfernte Rechte werden aus bestehenden Tokens entfernt.
 
 Tokens sind für 1 bis 90 Tage gültig. Rotation erstellt einen neuen Token und kürzt die Gültigkeit des bisherigen auf höchstens 15 Minuten Überlappung. Account-Sperre und Widerruf wirken ab der nächsten Autorisierung. Der Tokenwert ist nach Ausgabe nicht abrufbar. Ein neuer Bearer beginnt mit `mds1` und enthält eine Mandanten- und Token-ID für den Lookup. Das Geheimnis hat 256 Bit Zufall; gespeichert wird nur sein SHA-256-Prüfwert. Keine Integration nimmt CP-JWTs, Browser-Cookies oder ausgehende Provider-Credentials als Diensttoken an.
 
-Das Protokoll akzeptiert leere GET-Anfragen und POST mit strikt leerem JSON-Objekt. Queryparameter, zusätzliche Felder und komprimierte Bodies werden abgewiesen. Das API-Budget beträgt 4 KiB Eingabe, 16 KiB Antwort und fünf Sekunden Serverdeadline. Maximal 32 Anfragen werden gleichzeitig pro Prozess bearbeitet. Minutengrenzen gelten gemeinsam über Backend-Instanzen. Es gelten jeweils maximal 300 Aufrufe je Mandant, das konfigurierte Konto- und Tokenlimit und das Operationslimit aus OpenAPI. `429` trägt `Retry-After`. `X-Request-ID` korreliert Antworten mit dem Audit. Bei `503` oder `504` Wiederholungen mit Backoff vornehmen. Ein neuer Verbindungstest aktualisiert den Zeitstempel.
+Das Protokoll akzeptiert leere GET-Anfragen und POST mit strikt validiertem JSON nach dem Schema der jeweiligen Operation. Queryparameter, zusätzliche Felder und komprimierte Bodies werden abgewiesen. Das API-Budget beträgt 4 KiB Eingabe, 16 KiB Antwort und fünf Sekunden Serverdeadline. Maximal 32 Anfragen werden gleichzeitig pro Prozess bearbeitet. Minutengrenzen gelten gemeinsam über Backend-Instanzen. Es gelten jeweils maximal 300 Aufrufe je Mandant, das konfigurierte Konto- und Tokenlimit und das Operationslimit aus OpenAPI. `429` trägt `Retry-After`. `X-Request-ID` korreliert Antworten mit dem Audit. Bei `503` oder `504` Wiederholungen mit Backoff vornehmen. Ein neuer Verbindungstest aktualisiert den Zeitstempel.
 
 ### Verifizierte Delegation
 
@@ -101,7 +103,7 @@ Zusätzlich zum Diensttoken sendet der Gateway pro Aufruf `X-MDS-Delegation` als
 | `serviceGrantVersion`, `tokenGrantVersion`, `policyVersion` | Aktuelle Werte der Provisionierung, Policyversion dieses Vertrags ist 1 |
 | `iat`, `nbf`, `exp`, `jti` | UTC-Unixsekunden mit `iat ≤ nbf ≤ jetzt < exp` für höchstens 60 Sekunden. JTI aus mindestens 128 Bit CSPRNG, Base64url ohne Padding. |
 
-Die Suite verbraucht eine Nonce atomar. Wiederholungen benötigen neue Signaturen mit neuer JTI. Schlüsselrotation und Bindungsänderungen invalidieren bisherige Rechteversionen. Der Abbruch sperrt einen Run für dieselbe Bindung kontoweit für 90 Tage. Wiederholung des Abbruchs ist idempotent. Der Gateway beendet seine eigene Ausführung und verwendet Run-IDs nur einmal. Die Suite überprüft Berechtigungen bei künftigen Jobs und Fachmutationen erneut vor Ausführung. In dieser Version sind ausschließlich technische Operationen aktiv.
+Die Suite verbraucht eine Nonce atomar. Wiederholungen benötigen neue Signaturen mit neuer JTI. Schlüsselrotation und Bindungsänderungen invalidieren bisherige Rechteversionen. Der Abbruch sperrt einen Run für dieselbe Bindung kontoweit für 90 Tage. Wiederholung des Abbruchs ist idempotent. Der Gateway beendet seine eigene Ausführung und verwendet Run-IDs nur einmal. Die Suite überprüft Berechtigungen bei künftigen Jobs und Fachmutationen erneut vor Ausführung. Registrierte Paarungen können zusätzlich explizit freigegebene Bildmetadaten und projektgebundene Entwürfe nutzen.
 
 ### Synthetischer Verbindungstest
 
@@ -129,7 +131,7 @@ Für gewöhnliche, bisher nicht umklassifizierte Mandantenbilder gelten Garage-D
 
 Die Browser-Administration liegt unter `/api/settings/integrations`. Konto-, Token- und Bindungslisten verwenden `after` und `nextCursor`. Effektive Rechte stehen beim Token unter `/effective`, bei Delegation mit `bindingId`. `/audit` und `/audit/export` unterstützen Mandanten-interne Filter nach Konto, Actor, Lauf, Operation, Ergebnis und UTC-Zeitraum. Audit enthält feste Operationsnamen, IDs, Versionen und Ergebnis. Die API hat weder einen Änderungs- noch einen Löschpfad für Auditzeilen. Export erfasst höchstens 1.000 Einträge je Seite und wird selbst protokolliert. Ein Retention-Lauf entfernt Einträge nach 90 Tagen. Das Tageslimit je Mandant begrenzt Dienst- und Admin-Audit auf 5.000 beziehungsweise 1.000 protokollierte Aktionen. Vor Authentifizierung abgelehnte Anfragen werden am privaten Netz-/TLS-Eingang beobachtet.
 
-In der Suite zeigen ausgehende KI und Aufträge derzeit `UNAVAILABLE` bzw. pausiert. Das Backend verweigert deren Aktivierung. Grenzwerte für künftige Aufträge lassen sich speichern. Die Integration verwendet weder einen Cloud-Fallback noch eine direkte GPU-Schnittstelle. Der Testresolver ist eine synthetische Fixture für Vertrag und Aktivierungsgrenzen.
+Ausgehendes Compute ist bis zur genehmigten und erfolgreich geprüften Harness-Paarung deaktiviert. Grenzwerte und Auftragsfreigabe verwaltet ein Tenant-Admin. Die Integration verwendet weder einen Cloud-Fallback noch eine direkte GPU-Schnittstelle. Der Testresolver ist eine synthetische Fixture für Vertrag und Aktivierungsgrenzen.
 
 ```sh
 cd backend

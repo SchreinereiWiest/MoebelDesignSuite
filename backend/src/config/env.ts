@@ -44,8 +44,20 @@ const envSchema = z.object({
   SERVICE_API_TLS_CERT_FILE: z.string().min(1).optional(),
   SERVICE_API_TLS_KEY_FILE: z.string().min(1).optional(),
   SERVICE_API_CLIENT_CA_FILE: z.string().min(1).optional(),
+  SERVICE_PAIRING_BOOTSTRAP_SHA256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  SERVICE_PAIRING_ISSUER_CERT_FILE: z.string().min(1).optional(),
+  SERVICE_PAIRING_ISSUER_KEY_FILE: z.string().min(1).optional(),
+  HARNESS_COMPUTE_URL: z.url({ protocol: /^https$/ }).optional(),
+  HARNESS_COMPUTE_AUDIENCE: z.string().min(1).max(160).optional(),
+  HARNESS_COMPUTE_CA_FILE: z.string().min(1).optional(),
+  HARNESS_COMPUTE_BOOTSTRAP_CERT_FILE: z.string().min(1).optional(),
+  HARNESS_COMPUTE_BOOTSTRAP_KEY_FILE: z.string().min(1).optional(),
+  HARNESS_COMPUTE_VAULT_KEY_FILE: z.string().min(1).optional(),
   SERVICE_IDENTITY_URL: z.url({ protocol: /^https$/ }).optional(),
   SERVICE_IDENTITY_TOKEN_FILE: z.string().min(1).optional(),
+  SERVICE_IDENTITY_TLS_CA_FILE: z.string().min(1).optional(),
+  SERVICE_IDENTITY_TLS_CERT_FILE: z.string().min(1).optional(),
+  SERVICE_IDENTITY_TLS_KEY_FILE: z.string().min(1).optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -60,11 +72,28 @@ if (env.SERVICE_API_ENABLED && (!env.SERVICE_API_AUDIENCE || env.PORT === env.SE
   !env.SERVICE_API_TLS_CERT_FILE || !env.SERVICE_API_TLS_KEY_FILE || !env.SERVICE_API_CLIENT_CA_FILE)) {
   throw new Error("The integration listener requires a separate port, audience and TLS certificate, key and client CA files");
 }
+const inboundPairing = [env.SERVICE_PAIRING_BOOTSTRAP_SHA256, env.SERVICE_PAIRING_ISSUER_CERT_FILE, env.SERVICE_PAIRING_ISSUER_KEY_FILE];
+if (inboundPairing.some(Boolean) && !inboundPairing.every(Boolean)) {
+  throw new Error("Harness pairing requires a trusted bootstrap fingerprint and a dedicated issuing intermediate");
+}
+if (env.HARNESS_COMPUTE_URL) {
+  const url = new URL(env.HARNESS_COMPUTE_URL);
+  if (url.port !== "5444" || url.pathname !== "/" || url.username || url.password || url.search || url.hash ||
+    !env.HARNESS_COMPUTE_AUDIENCE || !env.HARNESS_COMPUTE_CA_FILE || !env.HARNESS_COMPUTE_BOOTSTRAP_CERT_FILE ||
+    !env.HARNESS_COMPUTE_BOOTSTRAP_KEY_FILE || !env.HARNESS_COMPUTE_VAULT_KEY_FILE || !env.SERVICE_API_AUDIENCE) {
+    throw new Error("Harness compute requires a fixed HTTPS origin on port 5444, audiences, a private CA, bootstrap mTLS and a vault key");
+  }
+}
 if (env.SERVICE_IDENTITY_URL) {
   const url = new URL(env.SERVICE_IDENTITY_URL);
   if (!env.SERVICE_IDENTITY_TOKEN_FILE || url.username || url.password || url.search || url.hash) {
     throw new Error("The integration identity resolver requires a fixed HTTPS endpoint and a token file");
   }
+}
+
+const identityTlsFiles = [env.SERVICE_IDENTITY_TLS_CA_FILE, env.SERVICE_IDENTITY_TLS_CERT_FILE, env.SERVICE_IDENTITY_TLS_KEY_FILE];
+if (identityTlsFiles.some(Boolean) && (!env.SERVICE_IDENTITY_URL || !identityTlsFiles.every(Boolean))) {
+  throw new Error("Paired Carpenters membership requires the fixed endpoint and TLS CA, certificate and key files");
 }
 
 export const allowedOrigins = env.CORS_ORIGIN.split(",")

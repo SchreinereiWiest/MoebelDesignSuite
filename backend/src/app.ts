@@ -16,6 +16,7 @@ import { requireActiveSuiteLicense, refreshAssetLicense, requireIdentity, requir
 import { verifyBrowserRequest } from "./auth/security.js";
 
 import { assetProjectsRouter } from "./assets/projects.js";
+import { computeRouter } from "./integrations/compute-routes.js";
 import { integrationsRouter } from "./integrations/admin.js";
 
 export const app = express();
@@ -44,6 +45,7 @@ app.use("/health", healthRouter);
 app.use("/api/health", healthRouter);
 app.use("/api/auth", authRouter);
 app.use("/api/license", requireIdentity, licenseRouter);
+app.use("/api/compute/library", requireIdentity, refreshAssetLicense, computeRouter);
 app.use("/api/settings/integrations", requireIdentity, integrationsRouter);
 app.use("/api/settings/asset-projects", requireIdentity, refreshAssetLicense, assetProjectsRouter);
 app.use("/api/settings", requireIdentity, requireActiveSuiteLicense, settingsRouter);

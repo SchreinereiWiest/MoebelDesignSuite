@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Router, type ErrorRequestHandler, type Request } from "express";
+import { Router, type Request } from "express";
 import { z } from "zod";
 import { getSuiteLicense } from "../auth/licensing.js";
 import { requirePermission } from "../auth/middleware.js";
@@ -8,14 +8,19 @@ import { prisma } from "../db/prisma.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import { AppError } from "../lib/errors.js";
 import {
-  AUDIT_DAYS, errors, identifier, INTEGRATION_FEATURE, operations, POLICY_VERSION, profiles, reservedScopes, SCHEMA_VERSION,
+  AUDIT_DAYS, identifier, INTEGRATION_FEATURE, operations, POLICY_VERSION, profiles, reservedScopes, SCHEMA_VERSION,
   ServiceError, serviceScopeList, TENANT_RATE, uuid,
 } from "./contracts.js";
 import { createCredential, normalizeKey } from "./credentials.js";
 import {
-  currentLicenseAllows, effectiveOperations, identityAvailable, resolveMembership, scopeFits,
+  currentLicenseAllows, effectiveOperations, identityAvailable, pairingOperations, resolveMembership, scopeFits,
 } from "./policy.js";
 import { administer, auditCutoff, lockAccount } from "./store.js";
+import { integrationErrors } from "./http-errors.js";
+import { computeAdmin } from "./compute-admin.js";
+import { computeStatus } from "./compute-pairing.js";
+import { computeConfigured } from "./compute-transport.js";
+import { pairingAdmin } from "./pairing-admin.js";
 
 export const integrationsRouter = Router();
 integrationsRouter.use(requirePermission("manageCompanySettings"), async (request, response, next) => {
@@ -29,9 +34,13 @@ integrationsRouter.use(requirePermission("manageCompanySettings"), async (reques
   next();
 });
 
+integrationsRouter.use("/pairings", pairingAdmin);
+integrationsRouter.use("/compute", computeAdmin);
+
 const accountFields = {
   id: true, name: true, purpose: true, mode: true, audience: true, active: true, scopes: true,
   grantVersion: true, policyVersion: true, rateLimit: true, issuer: true, keyId: true, createdAt: true, createdBy: true,
+  pairings: { select: { id: true } },
 } satisfies Prisma.ServiceAccountSelect;
 const tokenFields = {
   id: true, label: true, prefix: true, scopes: true, grantVersion: true, policyVersion: true, rateLimit: true,
@@ -106,12 +115,15 @@ integrationsRouter.get("/configuration", async (req, res) => {
     identityAvailable, policyVersion: POLICY_VERSION, schemaVersion: SCHEMA_VERSION, auditDays: AUDIT_DAYS,
     tenantRateLimit: TENANT_RATE, uploadMaxBytes: env.MAX_UPLOAD_BYTES,
     profiles, operations, reservedScopes, settings: settings ?? defaults,
-    provider: { status: "UNAVAILABLE", capabilities: [] },
+    provider: { status: computeStatus(computeConfigured ? await prisma.computePairing.findUnique({ where: { tenantId } }) : null).status, capabilities: [] },
   });
 });
 integrationsRouter.put("/configuration", async (req, res) => {
   const data = settingsSchema.parse(req.body);
-  if (data.aiEnabled || !data.pauseNewJobs) throw new ServiceError("NOT_AVAILABLE");
+  if (data.aiEnabled || !data.pauseNewJobs) {
+    const row = computeConfigured && await prisma.computePairing.findUnique({ where: { tenantId: req.auth!.user.tenant.id } });
+    if (!row || computeStatus(row).status !== "READY") throw new ServiceError("NOT_AVAILABLE");
+  }
   const event = context(req, "integration.settings.update");
   res.json(await administer(event, (tx) => tx.integrationSetting.upsert({
     where: { tenantId: event.tenantId }, create: { tenantId: event.tenantId, ...data }, update: data,
@@ -157,6 +169,9 @@ integrationsRouter.patch("/accounts/:accountId", async (req, res) => {
   const data = await administer(event, async (tx) => {
     const current = await accountFor(tx, event.tenantId, id, true);
     if (grantVersion !== current.grantVersion) throw new AppError(409, "Dienstkonto erneut laden");
+    if (trust && await tx.servicePairing.findUnique({ where: { accountId: id } })) {
+      throw new AppError(409, "Vertrauensschlüssel werden über die Harness-Paarung gewechselt");
+    }
     const keys = trustFields(current.mode, trust);
     const issuerChanged = keys.issuer !== undefined && keys.issuer !== current.issuer;
     if ((update.active ?? current.active) && current.mode === "DELEGATED") {
@@ -206,6 +221,7 @@ integrationsRouter.post("/accounts/:accountId/tokens", async (req, res) => {
   const event = context(req, "integration.token.create", id, secret.id);
   const token = await administer(event, async (tx) => {
     const account = await accountFor(tx, event.tenantId, id, true);
+    if (await tx.servicePairing.findUnique({ where: { accountId: id } })) throw new AppError(409, "Tokens werden über die Harness-Paarung ausgestellt");
     checkScopes(input.scopes, account.mode, account.scopes);
     if (input.rateLimit > account.rateLimit) throw new AppError(400, "Das Tokenlimit muss innerhalb des Kontolimits liegen");
     return tx.apiToken.create({ data: { ...input, id: secret.id, prefix: secret.prefix, verifier: secret.verifier,
@@ -227,6 +243,7 @@ integrationsRouter.post("/accounts/:accountId/tokens/:tokenId/rotate", async (re
   const event = context(req, "integration.token.rotate", ids.accountId, ids.tokenId, secret.id);
   const token = await administer(event, async (tx) => {
     const account = await accountFor(tx, event.tenantId, ids.accountId, true);
+    if (await tx.servicePairing.findUnique({ where: { accountId: ids.accountId } })) throw new AppError(409, "Tokens werden über die Harness-Paarung rotiert");
     const old = await ownedToken(tx, event.tenantId, ids.accountId, ids.tokenId);
     const now = new Date();
     if (old.revokedAt || old.rotatedAt || old.expiresAt <= now) throw new AppError(409, "Dieses Token kann nicht mehr rotiert werden");
@@ -314,7 +331,10 @@ integrationsRouter.get("/accounts/:accountId/tokens/:tokenId/effective", async (
     if (!binding) throw new AppError(404, "Aktive Bindung nicht gefunden");
     if (identityAvailable) role = (await resolveMembership(tenantId, binding.userId))?.role;
   }
-  const ops = effectiveOperations(account, token, req.auth!.license!, tenantId, role);
+  const pairing = await prisma.servicePairing.findUnique({ where: { accountId: account.id },
+    include: { credentials: { where: { tokenId: token.id, expiresAt: { gt: new Date() } }, select: { tokenId: true } } } });
+  const ops = pairing?.activatedAt && (pairing.revokedAt || !pairing.credentials.length) ? [] :
+    pairingOperations(effectiveOperations(account, token, req.auth!.license!, tenantId, role), pairing?.activatedAt ? pairing : null, role);
   res.json({ operations: ops.map(({ id }) => id), role: role ?? null, mode: account.mode,
     licenseFeature: INTEGRATION_FEATURE, policyVersion: POLICY_VERSION });
 });
@@ -352,10 +372,6 @@ integrationsRouter.get("/audit/export", async (req, res) => {
   res.attachment("design-suite-audit.json").json({ data, nextCursor: records.length > 1000 ? data.at(-1)!.id : null });
 });
 
-export const integrationAdminErrors: ErrorRequestHandler = (error, _req, res, next) => {
-  if (!(error instanceof ServiceError)) return next(error);
-  if (error.retryAfter) res.set("Retry-After", String(error.retryAfter));
-  const message = error.code === "RATE_LIMITED" ? "Das Integrationslimit wurde erreicht" : "Diese Integrationsfunktion ist derzeit nicht verfügbar";
-  res.status(errors[error.code]).json({ error: message, code: error.code });
-};
-integrationsRouter.use(integrationAdminErrors);
+integrationsRouter.use(integrationErrors);
+
+export { integrationErrors as integrationAdminErrors };
