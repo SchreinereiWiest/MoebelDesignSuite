@@ -198,9 +198,14 @@ async function dispatch(req: Request, res: Response, requestId: string, signal: 
           if (draft.inputHash !== inputHash) throw new ServiceError("REPLAY");
           return outputs[operation.id].parse({ id: draft.id, status: "DRAFT" });
         }
+        case "library.search":
         case "library.read.metadata": {
           if (!actorId || !role || !currentPair) throw new ServiceError("FORBIDDEN");
-          const { projectId, imageId, after } = inputSchemas[operation.id].parse(input);
+          const filter = operation.id === "library.search" ? inputSchemas["library.search"].parse(input)
+            : inputSchemas["library.read.metadata"].parse(input);
+          const { projectId, after } = filter;
+          const imageId = "imageId" in filter ? filter.imageId : undefined;
+          const query = "query" in filter ? filter.query : undefined;
           if (projectId && (!currentPair.pairing.projectIds.includes(projectId) || !await tx.assetProject.findFirst({
             where: { ...projectAccess(auth), id: projectId }, select: { id: true },
           }))) throw new ServiceError("FORBIDDEN");
@@ -208,10 +213,15 @@ async function dispatch(req: Request, res: Response, requestId: string, signal: 
             projectId: projectId ?? null, status: "READY",
             assetScope: projectId ? "PROJECT" : { in: ["TENANT", "SHARED"] },
             dataClass: { in: projectId ? ["PUBLIC", "INTERNAL"] : ["PUBLIC", "INTERNAL", "UNKNOWN"] },
+            ...(query ? { OR: [
+              { title: { contains: query, mode: "insensitive" } },
+              { tags: { some: { tag: { OR: [{ name: { contains: query, mode: "insensitive" } },
+                { aliases: { some: { name: { contains: query, mode: "insensitive" } } } }] } } } },
+            ] } : {}),
             id: { ...(imageId ? { equals: imageId } : {}), ...(after ? { gt: after } : {}) },
           }] }, orderBy: { id: "asc" }, take: 21, select: { id: true, title: true, projectId: true, policyRevision: true } });
           const images = rows.slice(0, 20);
-          return outputs[operation.id].parse({ images, nextCursor: rows.length > 20 ? images.at(-1)!.id : null });
+          return outputs["library.read.metadata"].parse({ images, nextCursor: rows.length > 20 ? images.at(-1)!.id : null });
         }
         case "integration.capabilities":
           return outputs[operation.id].parse({ version: SCHEMA_VERSION, policyVersion: POLICY_VERSION,

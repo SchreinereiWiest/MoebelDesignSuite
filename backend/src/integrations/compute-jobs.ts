@@ -101,8 +101,11 @@ export async function advanceComputeJob(job: ComputeJob) {
       return await finish("UNAVAILABLE");
     }
     const credential = await activeComputeCredential(row);
+    function acceptMissing(error: unknown) {
+      if (!(error instanceof ComputeHttpError) || ![404, 410].includes(error.status)) throw error;
+    }
     const cleanup = async () => {
-      await callCompute(credential, `/artifact-grants/${job.id}/close`, "POST", cleaned, { version: 1 });
+      await callCompute(credential, `/artifact-grants/${job.id}/close`, "POST", cleaned, { version: 1 }).catch(acceptMissing);
     };
     if (job.needsCleanup) {
       await cleanup();
@@ -110,7 +113,7 @@ export async function advanceComputeJob(job: ComputeJob) {
       return;
     }
     if (job.status === "CANCEL_REQUESTED" || job.expiresAt <= now) {
-      if (job.remoteId) await callCompute(credential, `/jobs/${job.remoteId}/cancel`, "POST", jobReceipt, {});
+      if (job.remoteId) await callCompute(credential, `/jobs/${job.remoteId}/cancel`, "POST", jobReceipt, {}).catch(acceptMissing);
       await cleanup();
       return await finish(job.expiresAt <= now ? "EXPIRED" : "CANCELLED");
     }

@@ -177,7 +177,7 @@ export async function dispatchPairing(req: Request, res: Response, requestId: st
     await read(req, res);
     return incomingDiscovery.parse({ version: pairingVersion, audience: env.SERVICE_API_AUDIENCE, purpose: "design-service-api", status: "READY" });
   }
-  if (req.method !== "POST" || ![`${pairingPath}/begin`, `${pairingPath}/exchange`].includes(req.path)) {
+  if (req.method !== "POST" || ![`${pairingPath}/begin`, `${pairingPath}/exchange`, `${pairingPath}/revoke`].includes(req.path)) {
     throw new ServiceError("NOT_AVAILABLE");
   }
   const retry = await consumeLimits(prisma, [{ key: "pairing:global", limit: 120 }, { key: `pairing:${peer}`, limit: 16 }], 60_000);
@@ -185,6 +185,28 @@ export async function dispatchPairing(req: Request, res: Response, requestId: st
   let body: unknown;
   try { body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await read(req, res))); }
   catch (error) { if (error instanceof ServiceError) throw error; throw new ServiceError("INVALID_REQUEST"); }
+  if (req.path.endsWith("/revoke")) {
+    if (!z.strictObject({}).safeParse(body).success) throw new ServiceError("INVALID_REQUEST");
+    const authorized = await currentCredential(prisma, req, peer);
+    return prisma.$transaction(async tx => {
+      const accountId = authorized.account.id;
+      const tenantId = authorized.account.tenantId;
+      if (!await lockAccount(tx, tenantId, accountId)) throw new ServiceError("FORBIDDEN");
+      const current = await currentCredential(tx, req, peer);
+      if (current.pairing.id !== authorized.pairing.id || current.account.id !== accountId) throw new ServiceError("FORBIDDEN");
+      const newest = await tx.pairingCredential.findFirst({ where: { pairingId: current.pairing.id }, orderBy: { generation: "desc" } });
+      if (newest?.tokenId !== current.token.id) throw new ServiceError("FORBIDDEN");
+      const revokedAt = new Date();
+      await tx.servicePairing.update({ where: { id: current.pairing.id }, data: { revokedAt } });
+      const credentials = await tx.pairingCredential.findMany({ where: { pairingId: current.pairing.id }, select: { tokenId: true } });
+      await tx.apiToken.updateMany({ where: { tenantId, accountId, id: { in: credentials.map(entry => entry.tokenId) }, revokedAt: null },
+        data: { revokedAt, grantVersion: { increment: 1 } } });
+      signal.throwIfAborted();
+      await audit(tx, { tenantId, accountId, tokenId: current.token.id, resourceId: current.pairing.id, requestId,
+        operation: "pairing.self-revoke" });
+      return { version: 1, status: "REVOKED" };
+    });
+  }
   if (req.path.endsWith("/begin")) {
     const input = beginIncoming.safeParse(body);
     if (input.success) return begin(req, peer, input.data, signal);

@@ -47,6 +47,12 @@ const envSchema = z.object({
   SERVICE_PAIRING_BOOTSTRAP_SHA256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   SERVICE_PAIRING_ISSUER_CERT_FILE: z.string().min(1).optional(),
   SERVICE_PAIRING_ISSUER_KEY_FILE: z.string().min(1).optional(),
+  SERVICE_PAIRING_ISSUER_ORIGIN: z.url({ protocol: /^https$/ }).refine(value => URL.parse(value)?.origin === value).optional(),
+  SERVICE_PAIRING_ISSUER_MOUNT: z.string().regex(/^[A-Za-z0-9_-]+$/).optional(),
+  SERVICE_PAIRING_ISSUER_ROLE: z.string().regex(/^[A-Za-z0-9_-]+$/).optional(),
+  SERVICE_PAIRING_ISSUER_COMMON_NAME: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,159}$/).optional(),
+  SERVICE_PAIRING_ISSUER_TRANSPORT_CA_FILE: z.string().min(1).optional(),
+  SERVICE_PAIRING_ISSUER_TOKEN_FILE: z.string().min(1).optional(),
   HARNESS_COMPUTE_URL: z.url({ protocol: /^https$/ }).optional(),
   HARNESS_COMPUTE_AUDIENCE: z.string().min(1).max(160).optional(),
   HARNESS_COMPUTE_CA_FILE: z.string().min(1).optional(),
@@ -72,9 +78,12 @@ if (env.SERVICE_API_ENABLED && (!env.SERVICE_API_AUDIENCE || env.PORT === env.SE
   !env.SERVICE_API_TLS_CERT_FILE || !env.SERVICE_API_TLS_KEY_FILE || !env.SERVICE_API_CLIENT_CA_FILE)) {
   throw new Error("The integration listener requires a separate port, audience and TLS certificate, key and client CA files");
 }
-const inboundPairing = [env.SERVICE_PAIRING_BOOTSTRAP_SHA256, env.SERVICE_PAIRING_ISSUER_CERT_FILE, env.SERVICE_PAIRING_ISSUER_KEY_FILE];
-if (inboundPairing.some(Boolean) && !inboundPairing.every(Boolean)) {
-  throw new Error("Harness pairing requires a trusted bootstrap fingerprint and a dedicated issuing intermediate");
+const remoteIssuer = [env.SERVICE_PAIRING_ISSUER_ORIGIN, env.SERVICE_PAIRING_ISSUER_MOUNT, env.SERVICE_PAIRING_ISSUER_ROLE,
+  env.SERVICE_PAIRING_ISSUER_COMMON_NAME, env.SERVICE_PAIRING_ISSUER_TRANSPORT_CA_FILE, env.SERVICE_PAIRING_ISSUER_TOKEN_FILE];
+const pairingBase = [env.SERVICE_PAIRING_BOOTSTRAP_SHA256, env.SERVICE_PAIRING_ISSUER_CERT_FILE];
+if ([...pairingBase, ...remoteIssuer, env.SERVICE_PAIRING_ISSUER_KEY_FILE].some(Boolean) &&
+  (!pairingBase.every(Boolean) || (env.SERVICE_PAIRING_ISSUER_KEY_FILE ? remoteIssuer.some(Boolean) : !remoteIssuer.every(Boolean)))) {
+  throw new Error("Harness pairing requires a trusted bootstrap fingerprint and one dedicated client-issuer configuration");
 }
 if (env.HARNESS_COMPUTE_URL) {
   const url = new URL(env.HARNESS_COMPUTE_URL);

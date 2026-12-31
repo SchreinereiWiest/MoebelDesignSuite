@@ -39,6 +39,7 @@ export const incomingPairingPaths = {
   "/pairing/discovery": { method: "get", response: incomingDiscovery, input: null },
   "/pairing/begin": { method: "post", response: pairingChallenge, input: beginIncoming },
   "/pairing/exchange": { method: "post", response: incomingGrant, input: exchangeRequest },
+  "/pairing/revoke": { method: "post", response: z.strictObject({ version: z.literal(1), status: z.literal("REVOKED") }), input: z.strictObject({}) },
 } as const;
 
 // Both proofs cover the exact request, both endpoints and the server's challenge.

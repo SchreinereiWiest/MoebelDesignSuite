@@ -38,7 +38,7 @@ export function effectiveOperations(account: ServiceGrant, token: TokenGrant, li
 
 export function pairingOperations(available: Operation[], pairing: { projectIds: string[] } | null, role?: TenantRole) {
   return available.filter((entry) => entry.id.startsWith("integration.") || (pairing &&
-    (entry.id === "library.read.metadata" || (pairing.projectIds.length > 0 && (role === "manager" || role === "admin")))));
+    (entry.id === "library.read.metadata" || (entry.id === "library.search" && pairing.projectIds.length > 0) || (pairing.projectIds.length > 0 && (role === "manager" || role === "admin")))));
 }
 
 export async function freshServiceLicense(account: ServiceAccount, signal: AbortSignal) {

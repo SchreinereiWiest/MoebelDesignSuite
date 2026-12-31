@@ -66,6 +66,11 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
   setDefaultCACertificates([...trusted, cert]);
   t.after(() => setDefaultCACertificates(trusted));
 
+  const externalIssuer = process.env.MDS_TEST_EXTERNAL_ISSUER === "1";
+  const issuerToken = randomBytes(32).toString("base64url");
+  const issuerTokenFile = join(dir, "issuer-token");
+  await writeFile(issuerTokenFile, issuerToken, { mode: 0o600 });
+  let issuerRequests = 0;
   let memberActive = true;
   let providerOffline = false;
   let slowLicense = false;
@@ -104,6 +109,21 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks).toString());
+    if (externalIssuer && req.url === "/v1/test-design/sign/design-client") {
+      assert.equal(req.headers["x-vault-token"], issuerToken);
+      assert.equal(input.ttl, "168h");
+      assert.equal(input.common_name, "design-client.fixture.test");
+      assert.equal(input.exclude_cn_from_sans, true);
+      assert.match(input.uri_sans, /^urn:mds:service:[a-f0-9-]{36}$/);
+      const stem = join(dir, "remote-leaf-" + ++issuerRequests);
+      await writeFile(stem + ".csr", input.csr);
+      await writeFile(stem + ".ext", "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=clientAuth\nsubjectAltName=URI:" + input.uri_sans);
+      const certificate = execFileSync("openssl", [
+        "x509", "-req", "-in", stem + ".csr", "-CA", issuerCertPath, "-CAkey", issuerKeyPath, "-days", "7",
+        "-set_serial", String(issuerRequests), "-subj", "/CN=design-client.fixture.test", "-extfile", stem + ".ext",
+      ], { stdio: ["ignore", "pipe", "ignore"] }).toString();
+      return respond(200, { data: { certificate } });
+    }
     if (req.url === "/membership" || req.url === "/api/identity/v1/membership") {
       assert.equal(req.headers.authorization, "Bearer fixture-identity-token");
       if (req.url.startsWith("/api/identity")) {
@@ -151,7 +171,11 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
     LICENSE_SERVER_API_KEY: "synthetic-license-key", SERVICE_API_ENABLED: "true", SERVICE_API_AUDIENCE: audience,
     SERVICE_API_TLS_KEY_FILE: keyPath, SERVICE_API_TLS_CERT_FILE: certPath, SERVICE_API_CLIENT_CA_FILE: certPath,
     SERVICE_PAIRING_BOOTSTRAP_SHA256: createHash("sha256").update(new X509Certificate(cert).raw).digest("hex"),
-    SERVICE_PAIRING_ISSUER_CERT_FILE: issuerCertPath, SERVICE_PAIRING_ISSUER_KEY_FILE: issuerKeyPath,
+    SERVICE_PAIRING_ISSUER_CERT_FILE: issuerCertPath,
+    ...(externalIssuer ? { SERVICE_PAIRING_ISSUER_ORIGIN: fixture, SERVICE_PAIRING_ISSUER_MOUNT: "test-design",
+      SERVICE_PAIRING_ISSUER_ROLE: "design-client", SERVICE_PAIRING_ISSUER_COMMON_NAME: "design-client.fixture.test",
+      SERVICE_PAIRING_ISSUER_TRANSPORT_CA_FILE: certPath, SERVICE_PAIRING_ISSUER_TOKEN_FILE: issuerTokenFile }
+      : { SERVICE_PAIRING_ISSUER_KEY_FILE: issuerKeyPath }),
     ...(computeFixture ? { SERVICE_IDENTITY_URL: fixture + "/api/identity/v1/membership", SERVICE_IDENTITY_TLS_CA_FILE: certPath,
       SERVICE_IDENTITY_TLS_CERT_FILE: certPath, SERVICE_IDENTITY_TLS_KEY_FILE: keyPath } : { SERVICE_IDENTITY_URL: fixture + "/membership" }),
     SERVICE_IDENTITY_TOKEN_FILE: identityTokenFile,
@@ -502,6 +526,8 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
   await expectStatus(browser(`/settings/asset-projects/${projectA.id}/grants/${memberId}`, "PUT", { access: "view" }), 204);
   await t.test("pairing pins the issued certificate, rotates and revokes", async () => {
     const { proofBytes, pairingChallenge } = await import("../src/integrations/pairing-contract.js");
+    const harnessCheckout = process.env.AI_HARNESS_CHECKOUT;
+    const harness = harnessCheckout ? await import(harnessCheckout + "/apps/backend/src/modules/security/pairing/design-protocol.ts") : null;
     const { normalizeKey } = await import("../src/integrations/credentials.js");
     const bootstrap = { key, cert };
     async function begin(previous = "", identity = bootstrap) {
@@ -513,20 +539,21 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
       const delegationKey = keypair.publicKey.export({ type: "spki", format: "pem" }).toString();
       const input = { version: 1 as const, tenantId: tenant.id, peer: "fixture-peer", audience,
         purpose: "design-service-api" as const, codeHash: hash(code), csr,
-        scopes: [capabilities, "library.read.metadata"], projectIds: [projectA.id], delegationKey };
+        scopes: [capabilities, "library.read.metadata", "library.search"], projectIds: [projectA.id], delegationKey };
       const start = await service("/pairing/begin", previous, JSON.stringify(input), undefined, true, undefined, identity);
       assert.equal(start.status, 200, JSON.stringify(start.body));
       const challenge = pairingChallenge.parse(start.body);
       assert.deepEqual((await service("/pairing/begin", previous, JSON.stringify(input), undefined, true, undefined, identity)).body, start.body);
       const tlsKey = await readFile(filename, "utf8");
       const transcript = proofBytes(input, challenge);
+      if (harness) assert.deepEqual(harness.designProofBytes(input, challenge), transcript);
       const body = { version: 1, code, exchangeId: challenge.exchangeId,
         proof: sign(null, transcript, tlsKey).toString("base64url"),
         delegationProof: sign(null, transcript, keypair.privateKey).toString("base64url") };
       return { challenge, tlsKey, keypair, delegationKey,
         exchange: (changed = {}) => service("/pairing/exchange", previous, JSON.stringify({ ...body, ...changed }), undefined, true, undefined, identity) };
     }
-    const oldAccount = await createAccount("DELEGATED", [capabilities, "library.read.metadata"]);
+    const oldAccount = await createAccount("DELEGATED", [capabilities, "library.read.metadata", "library.search"]);
     const oldKey = generateKeyPairSync("ed25519");
     await expectJson(manage(`/accounts/${oldAccount.id}`, "PATCH", { grantVersion: oldAccount.grantVersion,
       trust: { issuer: "fixture-peer", publicKey: oldKey.publicKey.export({ type: "spki", format: "pem" }) } }), 200);
@@ -554,24 +581,34 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
       "-subj", "/CN=MDS Fixture Outsider", "-keyout", outsiderKey], { stdio: ["ignore", "pipe", "ignore"] }).toString();
     await assert.rejects(service("/capabilities", firstToken, undefined, undefined, true, undefined,
       { key: await readFile(outsiderKey, "utf8"), cert: outsiderCert }));
-    function library(enrollment: typeof initial, grant: Record<string, unknown>, identity: typeof firstIdentity, projectId: string) {
-      const body = JSON.stringify({ projectId });
+    function library(enrollment: typeof initial, grant: Record<string, unknown>, identity: typeof firstIdentity, projectId: string, query?: string) {
+      const body = JSON.stringify({ projectId, ...(query ? { query } : {}) });
+      const operation = query ? "library.search" : "library.read.metadata";
+      const route = query ? "/library/search" : "/library/images";
       const current = Math.floor(Date.now() / 1000);
       const payload = (data: unknown) => Buffer.from(JSON.stringify(data)).toString("base64url");
       const claims = { iss: "fixture-peer", aud: audience, sub: "fixture-subject", tenant: tenant.id,
         service: grant.serviceId, token: grant.tokenId, run: randomUUID(), step: randomUUID(),
         serviceGrantVersion: grant.serviceGrantVersion, tokenGrantVersion: grant.tokenGrantVersion, policyVersion: 1,
-        operation: "library.read.metadata", bodyHash: hash(body), iat: current, nbf: current, exp: current + 30,
+        operation, bodyHash: hash(body), iat: current, nbf: current, exp: current + 30,
         jti: randomBytes(16).toString("base64url") };
       const prefix = `${payload({ alg: "EdDSA", typ: "mds-delegation+jwt", kid: normalizeKey(enrollment.delegationKey)!.keyId })}.${payload(claims)}`;
       const proof = `${prefix}.${sign(null, Buffer.from(prefix), enrollment.keypair.privateKey).toString("base64url")}`;
-      return service("/library/images", grant.token as string, body, proof, true, undefined, identity);
+      const verified = harness ? harness.designDelegation({
+        issuer: claims.iss, audience: claims.aud, tenant: claims.tenant,
+        service: claims.service, token: claims.token, serviceGrantVersion: claims.serviceGrantVersion,
+        tokenGrantVersion: claims.tokenGrantVersion,
+      }, enrollment.keypair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      claims.sub, claims.run, claims.step, operation, body) : proof;
+      return service(route, grant.token as string, body, verified, true, undefined, identity);
     }
     await close(svc);
     svc = createHttpsServer(options, createServiceApp());
     serviceOrigin = `https://${await listen(svc)}`;
     assert.equal((await library(initial, first.body, firstIdentity, projectA.id)).status, 200);
     assert.equal((await library(initial, first.body, firstIdentity, projectB.id)).status, 403);
+    assert.equal((await library(initial, first.body, firstIdentity, projectA.id, "Fixture")).status, 200);
+    assert.equal((await library(initial, first.body, firstIdentity, projectB.id, "Fixture")).status, 403);
     const next = await begin(firstToken, firstIdentity);
     const updated = await next.exchange();
     assert.equal(updated.status, 200, JSON.stringify(updated.body));
@@ -580,9 +617,11 @@ test("browser administration and private service API on PostgreSQL", { skip: !te
     assert.equal((await library(next, updated.body, nextIdentity, projectA.id)).status, 200);
     assert.equal((await library(initial, first.body, firstIdentity, projectA.id)).status, 200);
     assert.equal((await library(initial, first.body, nextIdentity, projectA.id)).status, 401);
-    await expectStatus(manage(`${path}/revoke`, "POST", {}), 204);
+    assert.equal((await service("/pairing/revoke", firstToken, "{}", undefined, true, undefined, firstIdentity)).status, 403);
+    assert.equal((await service("/pairing/revoke", updated.body.token as string, "{}", undefined, true, undefined, nextIdentity)).body.status, "REVOKED");
     assert.equal((await library(next, updated.body, nextIdentity, projectA.id)).status, 401);
     assert.equal(JSON.stringify(await expectJson(manage("/pairings"), 200)).includes(firstToken), false);
+    if (externalIssuer) assert.equal(issuerRequests, 2);
   });
 
   if (computeFixture) await t.test("compute pairing validates asset grants and reconciles a lost submit response", async () => {

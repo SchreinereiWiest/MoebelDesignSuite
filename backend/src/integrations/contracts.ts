@@ -18,6 +18,8 @@ export const operations = [
     modes: ["MACHINE", "DELEGATED"], rate: 12, summary: "Verify and record this connection" },
   { id: "library.read.metadata", method: "POST", path: "/library/images",
     modes: ["DELEGATED"], rate: 30, summary: "List authorized tenant or project image metadata" },
+  { id: "library.search", method: "POST", path: "/library/search",
+    modes: ["DELEGATED"], rate: 30, summary: "Search authorized project metadata by title or curated tag" },
   { id: "tags.draft", method: "POST", path: "/drafts/tags",
     modes: ["DELEGATED"], rate: 10, summary: "Stage a project tag proposal for human review" },
   { id: "import.draft", method: "POST", path: "/drafts/import",
@@ -29,6 +31,8 @@ export const operations = [
 export type Operation = typeof operations[number];
 export const emptyBody = z.strictObject({});
 export const libraryInput = z.strictObject({ projectId: uuid.optional(), after: uuid.optional(), imageId: uuid.optional() });
+const librarySearch = z.strictObject({ projectId: uuid, after: uuid.optional(),
+  query: z.string().trim().min(2).max(64).regex(/^[\p{L}\p{N} ,.'-]+$/u) });
 const draftHash = z.string().regex(/^[a-f0-9]{64}$/);
 const tagDraft = z.strictObject({ projectId: uuid, imageId: uuid, assetRevision: z.int().positive(), contentHash: draftHash,
   tagIds: z.array(uuid).min(1).max(15).refine((value) => new Set(value).size === value.length) });
@@ -36,7 +40,7 @@ const importDraft = z.strictObject({ projectId: uuid, items: z.array(z.strictObj
   name: z.string().trim().min(1).max(100).regex(/^[^/\\:\x00-\x1f]+$/),
   contentHash: draftHash, byteSize: z.int().positive(), mimeType: z.enum(["image/avif", "image/jpeg", "image/png", "image/webp"]),
 })).min(1).max(12) });
-export const inputSchemas = { "library.read.metadata": libraryInput, "tags.draft": tagDraft, "import.draft": importDraft,
+export const inputSchemas = { "library.read.metadata": libraryInput, "library.search": librarySearch, "tags.draft": tagDraft, "import.draft": importDraft,
   "integration.capabilities": emptyBody, "integration.connection.verify": emptyBody, "integration.run.cancel": emptyBody };
 const draftOutput = z.strictObject({ id: uuid, status: z.literal("DRAFT") });
 
@@ -44,10 +48,11 @@ export const capabilitySchema = z.strictObject({
   id: z.string(), method: z.enum(["GET", "POST"]), path: z.string(),
   dataClass: z.literal("INTERNAL"), scope: z.string(),
 });
+const libraryOutput = z.strictObject({ images: z.array(z.strictObject({ id: uuid,
+    title: z.string().nullable(), projectId: uuid.nullable(), policyRevision: z.int() })).max(20), nextCursor: uuid.nullable() });
 export const outputs = {
   "tags.draft": draftOutput, "import.draft": draftOutput,
-  "library.read.metadata": z.strictObject({ images: z.array(z.strictObject({ id: uuid,
-    title: z.string().nullable(), projectId: uuid.nullable(), policyRevision: z.int() })).max(20), nextCursor: uuid.nullable() }),
+  "library.read.metadata": libraryOutput, "library.search": libraryOutput,
   "integration.capabilities": z.strictObject({
     version: z.literal(SCHEMA_VERSION), policyVersion: z.literal(POLICY_VERSION),
     mode: z.enum(["MACHINE", "DELEGATED"]), capabilities: z.array(capabilitySchema).max(operations.length),
@@ -84,7 +89,7 @@ export const errorSchema = z.strictObject({
 });
 
 export const reservedScopes = [
-  "library.search", "assets.read.preview", "assets.read.original",
+  "assets.read.preview", "assets.read.original",
   "import.prepare", "import.upload", "import.commit", "import.cancel",
   "tags.read", "tags.suggest", "tags.write", "tagging.analyze", "tagging.review",
   "embeddings.search", "moodboards.read", "moodboards.draft",

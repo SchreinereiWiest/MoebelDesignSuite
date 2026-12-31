@@ -1,6 +1,6 @@
 # Design Suite Integrations-API
 
-Der private Dienstpfad `/api/service/v1` stellt Capability-Discovery, einen Verbindungstest, projektgebundene Bildmetadaten und Entwürfe sowie den Abbruch eines delegierten Laufs bereit. [Online-Pairing, Rotation und ausgehendes Compute](harness-pairing.md) ergänzen den Dienstvertrag. Der [OpenAPI-Vertrag](integration-api.openapi.json) versioniert Methoden, Scopes, Eingaben, Antworten und Fehler. Weiterführende Bibliotheksoperationen folgen in #12. Batch-Import, lokale Analyse, Tag-Review und Suchindex folgen in #13 bis #17. #18 enthält die Gesamtabnahme.
+Der private Dienstpfad `/api/service/v1` stellt Capability-Discovery, einen Verbindungstest, projektgebundene Bildmetadaten, Bibliothekssuche und Entwürfe sowie den Abbruch eines delegierten Laufs bereit. [Online-Pairing, Rotation und ausgehendes Compute](harness-pairing.md) ergänzen den Dienstvertrag. Der [OpenAPI-Vertrag](integration-api.openapi.json) versioniert Methoden, Scopes, Eingaben, Antworten und Fehler. Weiterführende Bibliotheksoperationen folgen in #12. Batch-Import, lokale Analyse, Tag-Review und Suchindex folgen in #13 bis #17. #18 enthält die Gesamtabnahme.
 
 ## Architektur und Fachgrenzen
 
@@ -77,6 +77,7 @@ Der Browser-Port gibt unter `/api/service` auch bei aktiviertem Dienstlistener `
 | `integration.capabilities` | Maschine, delegiert als aktives CP-Mitglied | Intern, wirksame Operationen des konkreten Zugangs |
 | `integration.connection.verify` | Maschine, delegiert als aktives CP-Mitglied | Intern, Verbindungszeitpunkt des konkreten Tokens |
 | `integration.run.cancel` | Delegiert als aktives CP-Mitglied | Intern, eigener signierter Run des Dienstes und der konkreten Bindung |
+| `library.search` | Registrierte Paarung, delegiert | Projektgebundene Suche über Titel, Tags und Aliase mit aktueller Projekt-ACL |
 | `library.read.metadata` | Registrierte Paarung, delegiert | Mandant und optional explizit freigegebenes Projekt mit aktueller ACL |
 | `tags.draft`, `import.draft` | Registrierte Paarung, delegiert als Projektverwalter mit Rolle Manager oder Admin | Zeitlich begrenzter Entwurf im ausdrücklich freigegebenen Projekt |
 | Dateien, Importübernahme, Analyse, Embeddings und Moodboards | Reservierte weitere Rechte | Lizenz, Rolle, Datenklasse und Objektfreigabe werden für den jeweiligen Fachadapter festgelegt |
